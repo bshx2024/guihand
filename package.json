@@ -3,6 +3,13 @@
   "version": "0.1.1",
   "description": "GuiHand — Native GUI hands across Desktop & Chrome for coding agents, with built-in multi-provider AI gateway.",
   "homepage": "https://guihand.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bshx2024/guihand.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bshx2024/guihand/issues"
+  },
   "license": "MIT",
   "main": "bin/guihand.js",
   "bin": {
@@ -13,8 +20,12 @@
     "app/",
     "extension/",
     "src/",
+    "!src/**/*.test.*",
+    "!src/**/*.check.*",
     "orca-plugin.json",
     "README.md",
+    "README.zh-CN.md",
+    "SECURITY.md",
     "LICENSE"
   ],
   "keywords": [

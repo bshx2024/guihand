@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [20, 22]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit & security tests
+        run: npm test
+
+  package-hygiene:
+    name: Package & Audit Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Verify version parity & npm tarball allowlist
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const orca = JSON.parse(fs.readFileSync("orca-plugin.json", "utf8"));
+            const ext = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+            if (pkg.version !== orca.version || pkg.version !== ext.version) {
+              throw new Error(`Version mismatch: package=${pkg.version}, orca=${orca.version}, extension=${ext.version}`);
+            }
+            const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" }));
+            const forbidden = /(?:^|\/)(?:\.env(?:\.|$)|\.guihand\/|bridge-token$|gateway\.json$|policy\.json$|.*\.(?:pem|key|p12|pfx|crx|log)$)/i;
+            const bad = (packed[0]?.files || []).map((f) => f.path).filter((p) => forbidden.test(p));
+            if (bad.length) {
+              throw new Error("Forbidden files in npm tarball: " + bad.join(", "));
+            }
+            console.log(`Verified version ${pkg.version} and ${packed[0]?.files?.length || 0} packed files.`);
+          '

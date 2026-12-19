@@ -1,0 +1,17 @@
+title = "GuiHand Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow public Chrome MV3 extension ID-pinning RSA public key and synthetic unit-test placeholders"
+regexTarget = "match"
+regexes = [
+  # ASN.1 DER SubjectPublicKeyInfo prefix for Chrome MV3 manifest.json "key" (public key, not private)
+  '''MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A[A-Za-z0-9+/=]+''',
+  # Deterministic unit-test dummy placeholders
+  '''sk-test-plaintext-123456''',
+  '''sk-new-987654321''',
+  '''sk-apivale-(?:demo-1234567890|test-1234567890|live-987654321|secret-9999)''',
+  '''test_bridge_token_x{32}''',
+]

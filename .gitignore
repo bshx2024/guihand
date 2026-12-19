@@ -1,7 +1,15 @@
 node_modules/
 .orca/
+.guihand/
 .env
 .env.*
 *.log
+bridge-token
+*.pem
+*.key
+*.p12
+*.pfx
+*.crx
+*.tgz
 .DS_Store
 Thumbs.db
