@@ -69,10 +69,42 @@ args = ["-y", "guihand"]
 2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked** and select this repository's [`extension/`](./extension) folder.
    - *Using `npx -y guihand` without cloning?* Ask your agent to run `browser_status` first and copy the returned `extensionPath` directory, or clone/download [`extension/`](./extension) from the repository.
-4. Click the **GuiHand** extension icon (or open the Chrome Side Panel) to inspect the connection badge:
-   - When an agent calls any `browser_*` tool, GuiHand auto-starts the local WebSocket bridge on `127.0.0.1:3010` (or reuses an existing bridge on port `3010`).
-   - Once connected, the sidepanel badge turns green (**已连接** / `127.0.0.1:3010 (在线)`).
-5. **Verify**: Ask your agent to run `browser_status` or `"List my open Chrome tabs"`.
+4. **Connect the extension to GuiHand** (one-time, pick one):
+
+   **Option 1 (recommended): Native Messaging host — no pairing needed**
+   ```bash
+   # From a local git clone
+   node bin/guihand.js --install-native-host
+
+   # Or after a global install (use npm.cmd in Windows PowerShell)
+   npm install -g guihand
+   guihand --install-native-host
+   ```
+   - Then click ↻ **Reload** on GuiHand in `chrome://extensions/`; the badge shows **已连接(原生)**.
+   - Chrome itself launches the host and only the pinned extension ID `kepfjbkcdcgilloopieldieookkpmaon` may connect. The host talks to MCP servers over a per-user Named Pipe / Unix socket with mutual HMAC authentication — **no TCP port, no token**, nothing for other programs to squat on or impersonate.
+   - Uninstall with `guihand --uninstall-native-host`. Re-run the install command after moving or upgrading GuiHand (avoid installing from the transient `npx` cache).
+
+   **Option 2 (fallback): token pairing over WebSocket `127.0.0.1:3010`**
+   - Print your local pairing token (stored in the OS keychain: Windows Credential Manager / macOS Keychain / Linux Secret Service) using one of:
+     ```bash
+     # macOS / Linux / Windows CMD
+     npx -y guihand --pair-token
+
+     # Windows PowerShell (if script execution policy blocks npx.ps1)
+     npx.cmd -y guihand --pair-token
+
+     # From a local git clone
+     node bin/guihand.js --pair-token
+     ```
+   - Open the GuiHand Chrome sidepanel, paste the printed token line into the input box, and click **🔑 配对**.
+   - Only clients holding this token can drive your browser. Web pages are always refused (Origin/Host checks), and the bridge never exposes your LLM API keys. Treat the token like a password.
+5. Check the sidepanel badge:
+   - **已连接(原生)** (green): Native Messaging channel is up (recommended).
+   - **已配对(待机)** (green): Paired and ready — GuiHand auto-starts the local bridge on `127.0.0.1:3010` on the first `browser_*` call.
+   - **已连接** (green): Extension is actively connected to the running local bridge.
+   - **连接中** / **未配对** / **令牌无效**: Extension is reconnecting, missing step 4, or using an outdated token.
+6. **Verify in your coding agent** by sending:
+   > `List my open Chrome tabs` (or `Run browser_status`)
 
 ---
 
@@ -83,10 +115,9 @@ args = ["-y", "guihand"]
    - Click **获取 Apivale 密钥** (`https://apivale.com/keys`) to copy your `sk-...` key;
    - Click **余额与充值** (`https://apivale.com/wallet`) anytime to check quota or top up.
 3. Paste your `sk-...` key, pick a model (top pinned defaults: `deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen3.8-max`), and click **一键激活并验证连接**.
-4. **One key powers three surfaces automatically:**
+4. **One key powers both agent surfaces automatically** (the Chrome extension never touches your API key):
    - **Orca Terminal & Main Chat Agents (`Codex` / `Claude Code` / `OpenCode`)**: `agent.launch.before` automatically injects `OPENAI_BASE_URL=https://apivale.com/v1` and `ANTHROPIC_BASE_URL=https://apivale.com` (no trailing `/v1`, preventing `/v1/v1/messages` 404s) into local terminal launches. Click **同步为 Orca 默认引擎** to write local default configs with automatic backup and 1-click **恢复原默认配置**.
    - **Any Agent / Bot via MCP (`llm_chat` & `llm_status`)**: Call third-party models (including multimodal desktop screenshot analysis via `includeScreenshot: true`) from inside Antigravity, Bots, or any MCP client.
-   - **Bundled Chrome Extension**: Automatically receives `{ baseUrl, model, apiKey }` from `http://127.0.0.1:3010/api/codex-config` (click **🔄 同步** in the extension sidepanel).
 
 ---
 
@@ -127,6 +158,9 @@ Try asking your connected coding agent:
   1. Confirm the extension is loaded from [`extension/`](./extension) in `chrome://extensions/` and enabled.
   2. Click the reload icon on the extension card in `chrome://extensions/` if Chrome just woke from sleep.
   3. Ensure `127.0.0.1:3010` is not blocked by a firewall or occupied by an unrelated process.
+  4. If the badge shows **未配对** / **令牌无效**, re-run `npx -y guihand --pair-token` and paste the token again. Optionally set `GUIHAND_EXTENSION_IDS=<extension id>` to additionally allow your own extension build (only the official pinned ID is accepted by default).
+  5. Choose the transport with `GUIHAND_TRANSPORT=auto|native|ws` (default `auto`: Native Messaging first, token WebSocket fallback).
+- **API key storage**: LLM API keys are stored in the OS keychain. Plaintext keys in legacy `~/.guihand/gateway.json` are migrated and scrubbed automatically on first read; without a keychain (e.g. headless Linux) GuiHand falls back to `~/.guihand/.secrets.json` (0600).
 - **`Cannot find module 'koffi'`**: Run `npm install` in the repository root with Node.js `>= 20.0.0`.
 - **macOS permissions**: Grant **Accessibility** and **Screen Recording** permissions to your terminal / IDE if desktop automation cannot inspect or click windows.
 

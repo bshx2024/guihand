@@ -457,6 +457,15 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return false;
 
+  // 4.0 侧边栏请求立即重连本地 Bridge（仅接受本扩展页面）
+  if (message.type === 'GUIHAND_RECONNECT_BRIDGE') {
+    if (sender.id !== chrome.runtime.id) return false;
+    connectNativeHost();
+    connectBridgeWebSocket();
+    sendResponse({ success: true });
+    return false;
+  }
+
   // 4.1 CDP 物理点击
   if (message.type === 'CDP_PHYSICAL_CLICK') {
     (async () => {
@@ -1237,22 +1246,63 @@ async function handleBackgroundAction(action, data = {}) {
 // 7. Service Worker 通信长连接下沉 (独立于 Sidepanel，支持 7x24h 纯后台自动化)
 // --------------------------------------------------------------------------
 const SERVER_URLS = ['ws://127.0.0.1:3010', 'ws://localhost:3010'];
+const BRIDGE_TOKEN_KEY = 'guihand_bridge_token';
+const BRIDGE_AUTH_STATE_KEY = 'guihand_bridge_auth';
 let bgWs = null;
 let bgCandidateIdx = 0;
 let bgReconnectTimer = null;
 let bgHeartbeatTimer = null;
+let bgAuthed = false;
 
-function connectBridgeWebSocket() {
+async function getBridgeToken() {
+  try {
+    const stored = await chrome.storage.local.get(BRIDGE_TOKEN_KEY);
+    return String(stored[BRIDGE_TOKEN_KEY] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function setBridgeAuthState(state) {
+  try {
+    chrome.storage.local.set({ [BRIDGE_AUTH_STATE_KEY]: state });
+  } catch {}
+}
+
+// 配对令牌变化时立即用新令牌重连
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[BRIDGE_TOKEN_KEY]) return;
+  try {
+    if (bgWs) bgWs.close();
+  } catch {}
+  bgWs = null;
+  connectBridgeWebSocket();
+});
+
+async function connectBridgeWebSocket() {
+  // 原生通道已建立时不再连接 127.0.0.1:3010，避免端口抢占者接收指令
+  if (nativeActive) return;
+  if (bgWs && (bgWs.readyState === WebSocket.OPEN || bgWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  const token = await getBridgeToken();
+  if (!token) {
+    // 未配对：不连接本地 Bridge，等待用户在侧边栏粘贴配对令牌
+    setBridgeAuthState('missing');
+    startBgReconnect();
+    return;
+  }
   if (bgWs && (bgWs.readyState === WebSocket.OPEN || bgWs.readyState === WebSocket.CONNECTING)) {
     return;
   }
   const url = SERVER_URLS[bgCandidateIdx % SERVER_URLS.length];
   try {
     bgWs = new WebSocket(url);
+    bgAuthed = false;
 
     bgWs.onopen = () => {
-      console.log(`[GuiHand Background] 成功连接至本地 Bridge 服务: ${url}`);
-      bgWs.send(JSON.stringify({ type: 'hello', role: 'background' }));
+      console.log(`[GuiHand Background] 已连接本地 Bridge，正在认证: ${url}`);
+      bgWs.send(JSON.stringify({ type: 'hello', role: 'background', token }));
       if (bgReconnectTimer) {
         clearInterval(bgReconnectTimer);
         bgReconnectTimer = null;
@@ -1269,6 +1319,19 @@ function connectBridgeWebSocket() {
     bgWs.onmessage = async (event) => {
       try {
         const payload = JSON.parse(event.data);
+        if (payload && payload.type === 'auth_ok') {
+          bgAuthed = true;
+          setBridgeAuthState('ok');
+          return;
+        }
+        if (payload && payload.type === 'auth_error') {
+          bgAuthed = false;
+          setBridgeAuthState('invalid');
+          console.warn('[GuiHand Background] 配对令牌无效，请在侧边栏重新粘贴 (npx guihand --pair-token)');
+          return;
+        }
+        // 仅在认证成功后执行 Bridge 下发的指令
+        if (!bgAuthed) return;
         const { id, action, data, tabId, sessionId } = payload;
         if (!action) return;
 
@@ -1302,8 +1365,13 @@ function connectBridgeWebSocket() {
 }
 
 function startBgReconnect() {
-  if (bgReconnectTimer) return;
+  if (bgReconnectTimer || nativeActive) return;
   bgReconnectTimer = setInterval(() => {
+    if (nativeActive) {
+      clearInterval(bgReconnectTimer);
+      bgReconnectTimer = null;
+      return;
+    }
     if (!bgWs || bgWs.readyState === WebSocket.CLOSED) {
       bgCandidateIdx++;
       connectBridgeWebSocket();
@@ -1311,7 +1379,99 @@ function startBgReconnect() {
   }, 4000);
 }
 
-// 扩展初始化即刻启动后台连接
+// --------------------------------------------------------------------------
+// 8. Native Messaging 原生通道 (推荐)：由 Chrome 拉起本机 Host，
+//    仅清单 allowed_origins 中的扩展 ID 可连接，无需配对令牌、不占用 TCP 端口。
+// --------------------------------------------------------------------------
+const NATIVE_HOST_NAME = 'com.guihand.bridge';
+const NATIVE_STATE_KEY = 'guihand_native_state';
+let nativePort = null;
+let nativeActive = false;
+let nativeRetryTimer = null;
+
+function setNativeState(state) {
+  try {
+    chrome.storage.local.set({ [NATIVE_STATE_KEY]: { ...state, at: Date.now() } });
+  } catch {}
+}
+
+function scheduleNativeRetry(ms) {
+  if (nativeRetryTimer) clearTimeout(nativeRetryTimer);
+  nativeRetryTimer = setTimeout(() => {
+    nativeRetryTimer = null;
+    connectNativeHost();
+  }, ms);
+}
+
+function connectNativeHost() {
+  if (nativePort) return;
+  let port;
+  try {
+    port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  } catch (e) {
+    setNativeState({ state: 'missing', error: String(e && e.message || e) });
+    scheduleNativeRetry(60000);
+    return;
+  }
+  nativePort = port;
+
+  port.onMessage.addListener(async (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'host_status') {
+      nativeActive = true;
+      setNativeState({ state: msg.listening ? 'connected' : 'busy', clients: msg.clients || 0, error: msg.error || '' });
+      // 原生通道可用：关闭 WebSocket 兜底连接
+      if (bgReconnectTimer) {
+        clearInterval(bgReconnectTimer);
+        bgReconnectTimer = null;
+      }
+      if (bgWs) {
+        try { bgWs.close(); } catch {}
+        bgWs = null;
+      }
+      return;
+    }
+    if (msg.type === 'pong' || !msg.action) return;
+
+    const { id, action, data, tabId, sessionId } = msg;
+    const mergedData = { ...(data || {}) };
+    if (tabId !== undefined && mergedData.tabId === undefined) mergedData.tabId = tabId;
+    if (sessionId !== undefined && mergedData.sessionId === undefined) mergedData.sessionId = sessionId;
+    let reply;
+    try {
+      const res = await handleBackgroundAction(action, mergedData);
+      reply = { id, type: 'response', data: res };
+    } catch (actErr) {
+      reply = { id, type: 'response', error: actErr.message };
+    }
+    try {
+      port.postMessage(reply);
+    } catch (e) {
+      console.error('[GuiHand Background] 原生通道回传失败:', e);
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    const err = chrome.runtime.lastError ? chrome.runtime.lastError.message : '';
+    const wasActive = nativeActive;
+    nativePort = null;
+    nativeActive = false;
+    const missing = /not found|forbidden|not allowed/i.test(err || '');
+    setNativeState({ state: missing ? 'missing' : 'error', error: err || 'disconnected' });
+    // 原生 Host 未安装或异常时，回退到令牌保护的 WebSocket
+    connectBridgeWebSocket();
+    scheduleNativeRetry(missing ? 60000 : wasActive ? 2000 : 10000);
+  });
+
+  try {
+    port.postMessage({ type: 'hello', version: chrome.runtime.getManifest().version });
+  } catch {}
+}
+
+// 扩展初始化：优先原生通道，WebSocket 作为兜底
 try {
-  connectBridgeWebSocket();
+  connectNativeHost();
+} catch (e) {}
+try {
+  setTimeout(() => connectBridgeWebSocket(), 1500);
 } catch (e) {}

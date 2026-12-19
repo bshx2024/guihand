@@ -70,11 +70,42 @@ args = ["-y", "guihand"]
 2. 打开右上角的 **开发者模式（Developer mode）**。
 3. 点击左上角 **加载已解压的扩展程序（Load unpacked）**，选择本项目下的 [`extension/`](./extension) 文件夹。
    - *如果你是通过 `npx -y guihand` 安装、本地没有克隆源码*：先让 AI 客户端调用一次 `browser_status`，复制返回的 `extensionPath` 目录路径即可直接加载（或从 GitHub 仓库下载 [`extension/`](./extension) 目录）。
-4. 点击浏览器右上角扩展图标打开 **GuiHand 侧边栏**：
-   - 当 Agent 首次调用任意 `browser_*` 工具时，GuiHand 会自动在本地 `127.0.0.1:3010` 启动（或复用）WebSocket 桥接服务。
-   - 连接成功后，侧边栏右上角状态徽章会变为绿色 **已连接**（本地 Bridge 显示 `127.0.0.1:3010 (在线)`）。
-5. **验证连通性**：在你的 AI 客户端中提问：
-   > “调用 `browser_status` 检查浏览器桥接状态，并列出我当前打开的标签页。”
+4. **连接扩展与本机 GuiHand**（首次必做，二选一）：
+
+   **方式一（推荐）：安装原生通道 Native Messaging，免配对**
+   ```bash
+   # 本地已 git clone 的源码根目录
+   node bin/guihand.js --install-native-host
+
+   # 或全局安装后（Windows PowerShell 请用 npm.cmd）
+   npm install -g guihand
+   guihand --install-native-host
+   ```
+   - 然后在 `chrome://extensions/` 点 GuiHand 的 ↻ **重新加载**，侧边栏徽章显示 **已连接(原生)** 即完成。
+   - 原理：由 Chrome 自己拉起本机 Host，只有固定扩展 ID `kepfjbkcdcgilloopieldieookkpmaon` 能连接；Host 与 MCP 服务通过仅当前用户可访问的 Named Pipe / Unix Socket 通信，双向 HMAC 认证，**不占用任何 TCP 端口、无需令牌**，其他程序无法抢占或冒充。
+   - 卸载：`guihand --uninstall-native-host`。移动或升级 GuiHand 后请重新运行安装命令（启动器记录的是当前安装路径，不建议用 `npx` 缓存目录安装）。
+
+   **方式二（备选）：令牌配对（WebSocket `127.0.0.1:3010`）**
+   - 在终端运行以下命令之一获取本机配对令牌（保存在系统钥匙串：Windows 凭据管理器 / macOS Keychain / Linux Secret Service）：
+     ```bash
+     # Windows PowerShell（避免默认策略拦截 npx.ps1）
+     npx.cmd -y guihand --pair-token
+
+     # macOS / Linux / Windows CMD
+     npx -y guihand --pair-token
+
+     # 本地已 git clone 的源码根目录
+     node bin/guihand.js --pair-token
+     ```
+   - 点击浏览器右上角扩展图标打开 **GuiHand 侧边栏**，复制终端输出的最后一行令牌字符串，粘贴到输入框并点击 **🔑 配对**。
+   - 只有持有该令牌的客户端才能操控浏览器；任何网页请求都会被直接拒绝（校验 Origin / Host），且 Bridge 绝不向浏览器暴露任何大模型 API Key。请像密码一样保管该令牌。
+5. 确认侧边栏右上角状态徽章：
+   - **已连接(原生)**（绿色）：原生通道已建立（推荐状态）。
+   - **已配对(待机)**（绿色）：令牌已就绪；当 Agent 首次调用 `browser_*` 工具时会自动拉起 `127.0.0.1:3010` 并切换为 **已连接**。
+   - **已连接**（绿色）：扩展与本地 Bridge 已实时连通。
+   - **连接中** / **未配对** / **令牌无效**：正在握手重连、尚未完成第 4 步配对，或令牌不一致。
+6. **在 AI 客户端中发送指令验证**：
+   > `列出我当前打开的 Chrome 标签页`（或：`调用 browser_status 检查浏览器桥接状态`）
 
 ---
 
@@ -85,10 +116,9 @@ args = ["-y", "guihand"]
    - 点击 **获取 Apivale 密钥**（`https://apivale.com/keys`）复制 `sk-...` 密钥；
    - 点击 **余额与充值**（`https://apivale.com/wallet`）随时查看额度。
 3. 粘贴密钥并选择模型（默认置顶：`deepseek-v4.1-flash`、`glm-5.3-flash`、`qwen3.8-max`），点击 **一键激活并验证连接**。
-4. 激活后可同时驱动三端：
+4. 激活后可同时驱动两端（Chrome 扩展仅负责本地配对与 DOM 桥接，不接触任何 API Key）：
    - **Orca 终端与主对话代理（Codex / Claude Code / OpenCode）**：自动注入 `OPENAI_BASE_URL=https://apivale.com/v1` 与 `ANTHROPIC_BASE_URL=https://apivale.com`。
    - **MCP 工具（`llm_chat` / `llm_status`）**：支持在任意 MCP 客户端中调用第三方模型，并可附带桌面截图进行多模态视觉分析（`includeScreenshot: true`）。
-   - **Chrome 扩展侧边栏**：在侧边栏点击 **🔄 同步**，即可自动拉取本地配置用于网页伴侣问答。
 
 ---
 
@@ -113,6 +143,9 @@ args = ["-y", "guihand"]
    - 确认已在 `chrome://extensions/` 加载并启用了 `extension/` 目录。
    - 若电脑休眠唤醒后断连，可在 `chrome://extensions/` 中点击 GuiHand 卡片上的 **刷新** 按钮，或在侧边栏点击右上角 **未连接** 徽章重试。
    - 检查本地 `3010` 端口是否被其他程序占用。
+   - 徽章显示 **未配对** / **令牌无效** 时，重新运行 `npx -y guihand --pair-token` 并粘贴令牌。可设置环境变量 `GUIHAND_EXTENSION_IDS=<扩展ID>`，额外允许你自己构建的扩展（默认只允许官方固定 ID）。
+- 传输方式可用 `GUIHAND_TRANSPORT=auto|native|ws` 指定（默认 `auto`：优先原生通道，不可用时回退令牌 WebSocket）。
+- 大模型 API Key 保存在系统钥匙串中，旧版 `~/.guihand/gateway.json` 里的明文 Key 会在首次读取时自动迁移并从文件中抹除；无钥匙串环境（如无桌面的 Linux）回退为 `~/.guihand/.secrets.json`（0600）。
 2. **提示 `Cannot find module 'koffi'`**
    - 在项目根目录运行 `npm install`，并确保 Node.js 版本 `>= 20.0.0`。
 3. **macOS 下无法读取窗口控件或截图空白**

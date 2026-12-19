@@ -1560,13 +1560,18 @@ function createMcpServer({
 }
 
 function usage() {
-  return `Usage: guihand [--slow] [--read-only] [-h|--help]
+  return `Usage: guihand [--slow] [--read-only] [--install-native-host [--extension-id <ids>]]
+               [--uninstall-native-host] [--pair-token] [-h|--help]
 
 Runs the GuiHand MCP stdio server exposing native desktop UIA controls, Chrome DOM bridge, and AI gateway tools.
 
-  --slow        Move the pointer slowly by default.
-  --read-only   Expose only read-only desktop, browser, and gateway status tools.
-  -h, --help    Show this help.
+  --slow                   Move the pointer slowly by default.
+  --read-only              Expose only read-only desktop, browser, and gateway status tools.
+  --install-native-host    Register the Chrome/Edge Native Messaging host (recommended; no pairing needed), then exit.
+  --extension-id <ids>     Extra comma-separated extension IDs allowed to use the host (e.g. a forked build).
+  --uninstall-native-host  Remove the Native Messaging host registration, then exit.
+  --pair-token             Print the legacy WebSocket pairing token for the Chrome extension, then exit.
+  -h, --help               Show this help.
 `;
 }
 
@@ -1577,12 +1582,20 @@ function parseCliArgs(argv) {
     options: {
       slow: { type: "boolean", default: false },
       "read-only": { type: "boolean", default: false },
+      "pair-token": { type: "boolean", default: false },
+      "install-native-host": { type: "boolean", default: false },
+      "uninstall-native-host": { type: "boolean", default: false },
+      "extension-id": { type: "string", default: "" },
       help: { type: "boolean", short: "h", default: false },
     },
   });
   return {
     slow: parsed.values.slow,
     readOnly: parsed.values["read-only"],
+    pairToken: parsed.values["pair-token"],
+    installNativeHost: parsed.values["install-native-host"],
+    uninstallNativeHost: parsed.values["uninstall-native-host"],
+    extensionId: parsed.values["extension-id"],
     help: parsed.values.help,
   };
 }
@@ -1604,6 +1617,51 @@ async function main(
   }
   if (options.help) {
     stderr.write(usage());
+    return 0;
+  }
+  if (options.installNativeHost || options.uninstallNativeHost) {
+    const { installNativeHost, uninstallNativeHost } = require("../native/install");
+    const { defaultStateDir } = require("../gateway/config");
+    try {
+      if (options.uninstallNativeHost) {
+        const { removed } = uninstallNativeHost({ stateDir: defaultStateDir() });
+        stderr.write(
+          removed.length
+            ? `Removed GuiHand native host:\n  ${removed.join("\n  ")}\n`
+            : "GuiHand native host was not registered.\n",
+        );
+        return 0;
+      }
+      const { loadOrCreateIpcSecret } = require("./bridge-auth");
+      loadOrCreateIpcSecret();
+      const result = installNativeHost({
+        stateDir: defaultStateDir(),
+        extensionIds: options.extensionId,
+      });
+      stderr.write(
+        `GuiHand native host installed (launcher: ${result.launcher}).\n` +
+          result.targets.map((t) => `  ${t.browser}: ${t.location}`).join("\n") +
+          `\nAllowed extensions: ${result.extensionIds.join(", ")}\n` +
+          "Next: reload the GuiHand extension in chrome://extensions. No pairing token is needed.\n" +
+          "Note: the launcher points at this copy of GuiHand; re-run this command if you move or upgrade it.\n",
+      );
+      return 0;
+    } catch (error) {
+      stderr.write(`Failed: ${error.message}\n`);
+      return 1;
+    }
+  }
+  if (options.pairToken) {
+    const { loadOrCreateBridgeToken } = require("./bridge-auth");
+    const { createSecretStore } = require("../gateway/keychain");
+    const { defaultStateDir } = require("../gateway/config");
+    const token = loadOrCreateBridgeToken();
+    const backend = createSecretStore({ stateDir: defaultStateDir() }).backend;
+    stderr.write(
+      `GuiHand bridge pairing token (stored in: ${backend}).\n` +
+        "Paste it into the GuiHand Chrome extension sidepanel. Keep it private.\n",
+    );
+    output.write(token + "\n");
     return 0;
   }
   const server = createMcpServer({

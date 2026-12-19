@@ -3,7 +3,13 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
 const path = require("node:path");
-const { loadGatewayConfig } = require("../gateway/config");
+const {
+  loadOrCreateBridgeToken,
+  tokensEqual,
+  bearerToken,
+  isAllowedHost,
+  classifyOrigin,
+} = require("./bridge-auth");
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024 * 1024; // 32 MB for full-tab base64 screenshots
@@ -11,6 +17,7 @@ const MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_BRIDGE_HOST = "127.0.0.1";
 const DEFAULT_BRIDGE_PORT = 3010;
 const DEFAULT_EXTENSION_DIR = path.resolve(__dirname, "../../extension");
+const WS_AUTH_TIMEOUT_MS = 5000;
 
 function createSemaphore(max) {
   let active = 0;
@@ -280,20 +287,20 @@ function createBridgeServer({
   connectGraceMs = 4500,
   defaultActionTimeoutMs = 25_000,
   unref = true,
-  getGatewayConfig = loadGatewayConfig,
+  token,
 } = {}) {
   const clients = new Set();
   const pendingRequests = new Map();
   const connectWaiters = new Set();
-  const httpActionQueue = [];
   const semaphore = createSemaphore(maxConcurrent);
   let primaryClient = null;
-  let lastHttpPollTime = 0;
   let actualPort = port;
   let closed = false;
+  let bridgeToken = typeof token === "string" && token ? token : null;
 
-  function isHttpPollingActive() {
-    return lastHttpPollTime > 0 && Date.now() - lastHttpPollTime < 10_000;
+  function getBridgeToken() {
+    if (!bridgeToken) bridgeToken = loadOrCreateBridgeToken();
+    return bridgeToken;
   }
 
   function getActiveClient() {
@@ -313,7 +320,7 @@ function createBridgeServer({
   }
 
   function waitForExtension(timeoutMs) {
-    if (getActiveClient() || isHttpPollingActive()) {
+    if (getActiveClient()) {
       return Promise.resolve(true);
     }
     if (!timeoutMs || timeoutMs <= 0) {
@@ -324,7 +331,7 @@ function createBridgeServer({
         resolve,
         timer: setTimeout(() => {
           connectWaiters.delete(waiter);
-          resolve(Boolean(getActiveClient() || isHttpPollingActive()));
+          resolve(Boolean(getActiveClient()));
         }, timeoutMs),
       };
       if (unref && typeof waiter.timer.unref === "function") {
@@ -345,15 +352,14 @@ function createBridgeServer({
   }
 
   async function dispatchExtensionAction(action, data = {}) {
-    if (!(getActiveClient() || isHttpPollingActive())) {
+    if (!getActiveClient()) {
       await waitForExtension(connectGraceMs);
     }
     const activeClient = getActiveClient();
-    const hasHttpPoll = isHttpPollingActive();
 
-    if (!activeClient && !hasHttpPoll) {
+    if (!activeClient) {
       throw Error(
-        `Chrome extension is not connected to the local bridge (${host}:${actualPort}). Open chrome://extensions/, enable Developer mode, click "Load unpacked", and select: ${extensionDir}`,
+        `Chrome extension is not connected to the local bridge (${host}:${actualPort}). Open chrome://extensions/, enable Developer mode, click "Load unpacked", and select: ${extensionDir} . Then paste the pairing token (run \`npx guihand --pair-token\`) into the extension sidepanel.`,
       );
     }
 
@@ -386,18 +392,33 @@ function createBridgeServer({
         data,
       };
 
-      if (activeClient) {
-        activeClient.sendJson(payload);
-      } else {
-        httpActionQueue.push(payload);
-      }
+      activeClient.sendJson(payload);
     });
   }
 
   const httpServer = http.createServer(async (req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    // 1. Anti DNS-rebinding: only loopback Host headers for our own port.
+    if (!isAllowedHost(req.headers.host, actualPort)) {
+      sendJson(res, 403, { error: "Forbidden host." });
+      return;
+    }
+
+    // 2. Web pages are never allowed; only the GuiHand Chrome extension or
+    //    non-browser local clients (no Origin header) may talk to the bridge.
+    const originKind = classifyOrigin(req.headers.origin);
+    if (originKind === "forbidden") {
+      sendJson(res, 403, { error: "Forbidden origin." });
+      return;
+    }
+    if (originKind === "extension") {
+      res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization",
+      );
+    }
 
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -409,17 +430,15 @@ function createBridgeServer({
     const pathname = urlObj.pathname;
 
     if (pathname === "/health" && req.method === "GET") {
-      sendJson(res, 200, { status: "ok", mode: "embedded", port: actualPort });
+      sendJson(res, 200, { status: "ok" });
       return;
     }
 
-    if (pathname === "/api/codex-config" && req.method === "GET") {
-      const cfg = getGatewayConfig();
-      sendJson(res, 200, {
-        provider: cfg.provider,
-        baseUrl: cfg.openaiBaseUrl,
-        model: cfg.model,
-        apiKey: cfg.apiKey,
+    // 3. Every other endpoint requires the pairing token.
+    if (!tokensEqual(getBridgeToken(), bearerToken(req))) {
+      sendJson(res, 401, {
+        error:
+          "Unauthorized: missing or invalid GuiHand bridge pairing token (run `npx guihand --pair-token`).",
       });
       return;
     }
@@ -443,31 +462,8 @@ function createBridgeServer({
           total: clients.size,
           hasPrimary: Boolean(active),
           primaryRole: active ? active.role || "background" : null,
-          httpPolling: isHttpPollingActive(),
         },
       });
-      return;
-    }
-
-    if (pathname === "/api/poll" && req.method === "GET") {
-      lastHttpPollTime = Date.now();
-      notifyExtensionConnected();
-      const nextTask =
-        httpActionQueue.length > 0
-          ? httpActionQueue.shift()
-          : { action: "noop" };
-      sendJson(res, 200, nextTask);
-      return;
-    }
-
-    if (pathname === "/api/poll-response" && req.method === "POST") {
-      try {
-        const body = await readJsonBody(req);
-        resolvePending(body.id, body.data, body.error);
-        sendJson(res, 200, { ok: true });
-      } catch (error) {
-        sendJson(res, 400, { error: error.message });
-      }
       return;
     }
 
@@ -513,6 +509,14 @@ function createBridgeServer({
       socket.destroy();
       return;
     }
+    if (
+      !isAllowedHost(req.headers.host, actualPort) ||
+      classifyOrigin(req.headers.origin) === "forbidden"
+    ) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
 
     const accept = crypto
       .createHash("sha1")
@@ -534,6 +538,14 @@ function createBridgeServer({
     }
 
     let clientRef = null;
+    let authed = false;
+    // The socket is untrusted until it sends {type:"hello", token} with the
+    // pairing token. Until then it can neither receive actions nor resolve them.
+    const authTimer = setTimeout(() => {
+      if (!authed && clientRef) clientRef.close();
+    }, WS_AUTH_TIMEOUT_MS);
+    if (unref && typeof authTimer.unref === "function") authTimer.unref();
+
     clientRef = attachWsClient(socket, head, {
       onMessage(raw) {
         let payload;
@@ -543,6 +555,22 @@ function createBridgeServer({
           return;
         }
         if (!payload || typeof payload !== "object") return;
+        if (!authed) {
+          if (
+            payload.type === "hello" &&
+            tokensEqual(getBridgeToken(), payload.token)
+          ) {
+            authed = true;
+            clearTimeout(authTimer);
+            clients.add(clientRef);
+            clientRef.sendJson({ type: "auth_ok" });
+          } else {
+            clearTimeout(authTimer);
+            clientRef.sendJson({ type: "auth_error", error: "Invalid pairing token." });
+            clientRef.close();
+            return;
+          }
+        }
         if (payload.type === "ping") {
           clientRef.sendJson({ type: "pong" });
           return;
@@ -560,6 +588,7 @@ function createBridgeServer({
         }
       },
       onClose() {
+        clearTimeout(authTimer);
         if (clientRef) clients.delete(clientRef);
         if (primaryClient === clientRef) {
           primaryClient = null;
@@ -580,10 +609,6 @@ function createBridgeServer({
         }
       },
     });
-
-    clients.add(clientRef);
-    if (!primaryClient) primaryClient = clientRef;
-    notifyExtensionConnected();
   });
 
   function start() {
@@ -594,6 +619,13 @@ function createBridgeServer({
       };
       const onListening = () => {
         httpServer.removeListener("error", onError);
+        try {
+          getBridgeToken();
+        } catch (error) {
+          httpServer.close();
+          reject(error);
+          return;
+        }
         const addr = httpServer.address();
         if (addr && typeof addr === "object" && addr.port) {
           actualPort = addr.port;

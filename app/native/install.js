@@ -1,0 +1,147 @@
+// Installs / removes the GuiHand Native Messaging host manifest for the
+// current user (no admin rights needed) in Chrome, Edge and Chromium.
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { NATIVE_HOST_NAME, EXTENSION_ID } = require("./protocol");
+
+const HOST_SCRIPT = path.join(__dirname, "host.js");
+const ID_RE = /^[a-p]{32}$/;
+
+const WIN_REGISTRY_ROOTS = {
+  chrome: "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts",
+  edge: "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts",
+  chromium: "HKCU\\Software\\Chromium\\NativeMessagingHosts",
+};
+
+function manifestDirs(homeDir = os.homedir(), platform = process.platform) {
+  if (platform === "darwin") {
+    const base = path.join(homeDir, "Library", "Application Support");
+    return {
+      chrome: path.join(base, "Google", "Chrome", "NativeMessagingHosts"),
+      edge: path.join(base, "Microsoft Edge", "NativeMessagingHosts"),
+      chromium: path.join(base, "Chromium", "NativeMessagingHosts"),
+    };
+  }
+  const base = path.join(homeDir, ".config");
+  return {
+    chrome: path.join(base, "google-chrome", "NativeMessagingHosts"),
+    edge: path.join(base, "microsoft-edge", "NativeMessagingHosts"),
+    chromium: path.join(base, "chromium", "NativeMessagingHosts"),
+  };
+}
+
+function normalizeExtensionIds(extra) {
+  const ids = new Set([EXTENSION_ID]);
+  for (const raw of String(extra || "").split(",")) {
+    const id = raw.trim().toLowerCase();
+    if (!id) continue;
+    if (!ID_RE.test(id)) throw Error(`Invalid Chrome extension ID: ${raw}`);
+    ids.add(id);
+  }
+  return [...ids];
+}
+
+function buildManifest(launcherPath, extensionIds) {
+  return {
+    name: NATIVE_HOST_NAME,
+    description: "GuiHand local browser bridge (Native Messaging host)",
+    path: launcherPath,
+    type: "stdio",
+    allowed_origins: extensionIds.map((id) => `chrome-extension://${id}/`),
+  };
+}
+
+function writeLauncher(dir, platform = process.platform) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (platform === "win32") {
+    const file = path.join(dir, "guihand-native-host.cmd");
+    fs.writeFileSync(
+      file,
+      `@echo off\r\n"${process.execPath}" "${HOST_SCRIPT}" %*\r\n`,
+      "utf8",
+    );
+    return file;
+  }
+  const file = path.join(dir, "guihand-native-host.sh");
+  fs.writeFileSync(
+    file,
+    `#!/bin/sh\nexec "${process.execPath}" "${HOST_SCRIPT}" "$@"\n`,
+    { encoding: "utf8", mode: 0o755 },
+  );
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+function installNativeHost({
+  stateDir = path.join(os.homedir(), ".guihand"),
+  extensionIds,
+  homeDir = os.homedir(),
+  platform = process.platform,
+  regExec = (args) => execFileSync("reg", args, { stdio: "ignore", windowsHide: true }),
+} = {}) {
+  const ids = normalizeExtensionIds(extensionIds);
+  const hostDir = path.join(stateDir, "native-host");
+  const launcher = writeLauncher(hostDir, platform);
+  const manifest = buildManifest(launcher, ids);
+  const targets = [];
+
+  if (platform === "win32") {
+    const manifestPath = path.join(hostDir, `${NATIVE_HOST_NAME}.json`);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+    for (const [browser, root] of Object.entries(WIN_REGISTRY_ROOTS)) {
+      const key = `${root}\\${NATIVE_HOST_NAME}`;
+      regExec(["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
+      targets.push({ browser, location: key });
+    }
+  } else {
+    for (const [browser, dir] of Object.entries(manifestDirs(homeDir, platform))) {
+      // Always install for Chrome; others only when the browser profile exists.
+      if (browser !== "chrome" && !fs.existsSync(path.dirname(dir))) continue;
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `${NATIVE_HOST_NAME}.json`);
+      fs.writeFileSync(file, JSON.stringify(manifest, null, 2), "utf8");
+      targets.push({ browser, location: file });
+    }
+  }
+  return { launcher, manifest, targets, extensionIds: ids };
+}
+
+function uninstallNativeHost({
+  stateDir = path.join(os.homedir(), ".guihand"),
+  homeDir = os.homedir(),
+  platform = process.platform,
+  regExec = (args) => execFileSync("reg", args, { stdio: "ignore", windowsHide: true }),
+} = {}) {
+  const removed = [];
+  if (platform === "win32") {
+    for (const root of Object.values(WIN_REGISTRY_ROOTS)) {
+      const key = `${root}\\${NATIVE_HOST_NAME}`;
+      try {
+        regExec(["delete", key, "/f"]);
+        removed.push(key);
+      } catch {}
+    }
+  } else {
+    for (const dir of Object.values(manifestDirs(homeDir, platform))) {
+      const file = path.join(dir, `${NATIVE_HOST_NAME}.json`);
+      try {
+        fs.unlinkSync(file);
+        removed.push(file);
+      } catch {}
+    }
+  }
+  try {
+    fs.rmSync(path.join(stateDir, "native-host"), { recursive: true, force: true });
+  } catch {}
+  return { removed };
+}
+
+module.exports = {
+  HOST_SCRIPT,
+  buildManifest,
+  normalizeExtensionIds,
+  installNativeHost,
+  uninstallNativeHost,
+};

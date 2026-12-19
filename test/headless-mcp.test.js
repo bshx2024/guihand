@@ -26,6 +26,30 @@ const { runGatewayChat } = require("../app/gateway/client");
 const JPEG_B64 = Buffer.from("fake-jpeg-bytes").toString("base64");
 const PNG_B64 = Buffer.from("fake-png-bytes").toString("base64");
 const WIN_HASH = "a".repeat(64);
+// Deterministic pairing token so tests never touch ~/.guihand/bridge-token.
+const TEST_BRIDGE_TOKEN = "test_bridge_token_" + "x".repeat(32);
+process.env.GUIHAND_BRIDGE_TOKEN = TEST_BRIDGE_TOKEN;
+// Tests must never reach a real Chrome via the native host or touch the OS keychain.
+process.env.GUIHAND_TRANSPORT = "ws";
+process.env.GUIHAND_KEYCHAIN = "0";
+process.env.GUIHAND_EXTENSION_IDS = "a".repeat(32);
+const TEST_EXT_ORIGIN = "chrome-extension://" + "a".repeat(32);
+const http = require("node:http");
+
+function rawHttp(port, { method = "GET", path: p = "/", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, method, path: p, headers },
+      (res) => {
+        let body = "";
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 function sampleControls() {
   return {
@@ -644,6 +668,19 @@ test("parseDataUrl rejects non-image payloads", () => {
   assert.throws(() => parseDataUrl("not-a-data-url"), /Invalid image data URL/);
 });
 
+test("version identifiers across package.json, package-lock.json, orca-plugin.json, and extension/manifest.json stay unified", () => {
+  const root = path.resolve(__dirname, "..");
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  const orca = JSON.parse(fs.readFileSync(path.join(root, "orca-plugin.json"), "utf8"));
+  const ext = JSON.parse(fs.readFileSync(path.join(root, "extension/manifest.json"), "utf8"));
+
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[""].version, pkg.version);
+  assert.equal(orca.version, pkg.version);
+  assert.equal(ext.version, pkg.version);
+});
+
 test("browser_status, browser_read, and browser_act proxy to local Chrome bridge", async () => {
   const calls = [];
   const fakeFetch = async (url, init = {}) => {
@@ -861,7 +898,7 @@ test("embedded bridge server auto-starts on demand, reuses existing port, and ha
 
     await new Promise((resolve, reject) => {
       ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({ type: "hello", role: "background" }));
+        ws.send(JSON.stringify({ type: "hello", role: "background", token: TEST_BRIDGE_TOKEN }));
         ws.send(JSON.stringify({ type: "ping" }));
         resolve();
       });
@@ -874,6 +911,7 @@ test("embedded bridge server auto-starts on demand, reuses existing port, and ha
         pongReceived = true;
         return;
       }
+      if (msg.type === "auth_ok") return;
       if (msg.action === "screenshot") {
         ws.send(
           JSON.stringify({
@@ -911,15 +949,110 @@ test("embedded bridge server auto-starts on demand, reuses existing port, and ha
     const shot = await bridgeA.action("screenshot", { tabId: 7 });
     assert.equal(shot.dataUrl, `data:image/png;base64,${largePngB64}`);
 
-    // Verify /api/codex-config exposes gateway config to bundled Chrome extension.
-    const codexCfgRes = await fetch(`${baseUrl}/api/codex-config`);
-    const codexCfg = await codexCfgRes.json();
-    assert.equal(codexCfg.baseUrl, "https://apivale.com/v1");
+    // The plaintext-API-key endpoint has been removed entirely.
+    const codexCfgRes = await fetch(`${baseUrl}/api/codex-config`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TEST_BRIDGE_TOKEN}`, Origin: TEST_EXT_ORIGIN },
+    });
+    assert.equal(codexCfgRes.status, 404);
+    assert.equal(codexCfgRes.headers.get("access-control-allow-origin"), TEST_EXT_ORIGIN);
 
     ws.close();
   } finally {
     await bridgeB.close();
     await bridgeA.close();
+  }
+});
+
+test("bridge rejects web origins, DNS rebinding, missing tokens, and unauthenticated WebSockets", async () => {
+  const freePort = await reserveFreePort();
+  const srv = createBridgeServer({
+    port: freePort,
+    connectGraceMs: 50,
+    unref: false,
+    token: TEST_BRIDGE_TOKEN,
+  });
+  await srv.start();
+  const host = `127.0.0.1:${freePort}`;
+  const auth = { Authorization: `Bearer ${TEST_BRIDGE_TOKEN}` };
+  try {
+    // Any web page origin is refused outright, and no wildcard CORS is ever sent.
+    const evil = await rawHttp(freePort, {
+      path: "/api/codex-config",
+      headers: { Host: host, Origin: "https://evil.example", ...auth },
+    });
+    assert.equal(evil.status, 403);
+    assert.equal(evil.headers["access-control-allow-origin"], undefined);
+
+    // DNS rebinding (foreign Host header) is refused even with a valid token.
+    const rebind = await rawHttp(freePort, {
+      path: "/api/status",
+      headers: { Host: `attacker.example:${freePort}`, ...auth },
+    });
+    assert.equal(rebind.status, 403);
+
+    // Missing / wrong token -> 401 on every privileged endpoint.
+    for (const [method, p] of [["GET", "/api/status"], ["POST", "/api/action"], ["GET", "/api/codex-config"]]) {
+      const noTok = await rawHttp(freePort, { method, path: p, headers: { Host: host } });
+      assert.equal(noTok.status, 401, `${method} ${p} without token`);
+      const badTok = await rawHttp(freePort, {
+        method,
+        path: p,
+        headers: { Host: host, Authorization: "Bearer wrong-token-wrong-token-wrong-token" },
+      });
+      assert.equal(badTok.status, 401, `${method} ${p} with bad token`);
+    }
+
+    // Legacy unauthenticated HTTP polling endpoints are gone.
+    const poll = await rawHttp(freePort, { path: "/api/poll", headers: { Host: host, ...auth } });
+    assert.equal(poll.status, 404);
+
+    // No endpoint hands out the gateway API key any more, even with a valid token.
+    const nodeCfg = await rawHttp(freePort, { path: "/api/codex-config", headers: { Host: host, ...auth } });
+    assert.equal(nodeCfg.status, 404);
+
+    // Health stays public but reveals nothing sensitive.
+    const health = await rawHttp(freePort, { path: "/health", headers: { Host: host } });
+    assert.equal(health.status, 200);
+    assert.deepEqual(JSON.parse(health.body), { status: "ok" });
+
+    // WebSocket with a bad token is told so and closed; it never becomes a client.
+    const ws = new WebSocket(`ws://127.0.0.1:${freePort}`);
+    const outcome = await new Promise((resolve, reject) => {
+      const msgs = [];
+      ws.addEventListener("open", () =>
+        ws.send(JSON.stringify({ type: "hello", role: "background", token: "nope" })),
+      );
+      ws.addEventListener("message", (e) => msgs.push(JSON.parse(String(e.data))));
+      ws.addEventListener("close", () => resolve(msgs));
+      ws.addEventListener("error", reject);
+    });
+    assert.equal(outcome[0].type, "auth_error");
+    const status = await rawHttp(freePort, { path: "/api/status", headers: { Host: host, ...auth } });
+    assert.equal(JSON.parse(status.body).connections.total, 0);
+
+    // WebSocket handshake from a web page origin is refused before upgrade.
+    const wsEvil = await new Promise((resolve) => {
+      const req = http.request({
+        host: "127.0.0.1",
+        port: freePort,
+        headers: {
+          Host: host,
+          Origin: "https://evil.example",
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Key": Buffer.from("0123456789abcdef").toString("base64"),
+          "Sec-WebSocket-Version": "13",
+        },
+      });
+      req.on("upgrade", () => resolve("upgraded"));
+      req.on("response", (res) => resolve(res.statusCode));
+      req.on("error", () => resolve("error"));
+      req.end();
+    });
+    assert.notEqual(wsEvil, "upgraded");
+  } finally {
+    await srv.close();
   }
 });
 

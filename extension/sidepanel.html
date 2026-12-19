@@ -2,116 +2,125 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>GuiHand Sidepanel</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
+  <title>GuiHand Bridge</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
   <div class="app-container">
-    <div id="global-error-banner" style="display:none; background: #ef4444; color: #fff; padding: 6px 10px; font-size: 0.72rem; border-radius: 6px; margin-bottom: 8px; z-index: 10000; word-break: break-all;"></div>
-
     <!-- Header -->
     <header class="app-header">
       <div class="logo-area">
         <span class="logo-icon">🖐️</span>
         <span class="logo-text">Gui<span class="highlight">Hand</span></span>
       </div>
-      <div style="display: flex; align-items: center; gap: 6px;">
-        <button id="btn-open-ai-settings" class="btn btn-secondary" title="AI 模型网关配置" style="padding: 4px 8px; font-size: 0.72rem;">⚙️ 网关配置</button>
-        <div id="connection-badge" class="badge badge-disconnected" title="点击重新检测本地 Bridge (127.0.0.1:3010)" style="padding: 4px 8px; cursor: pointer;">
-          <span class="dot"></span>
-          <span class="badge-text">未连接</span>
-        </div>
+      <div id="connection-badge" class="badge badge-disconnected" title="点击立即重新检测并重连本地 Bridge (127.0.0.1:3010)" style="padding: 4px 10px; cursor: pointer;">
+        <span class="dot"></span>
+        <span class="badge-text">检测中</span>
       </div>
     </header>
 
-    <!-- 第三方大模型网关配置 模态弹窗 -->
-    <div id="modal-ai-settings" class="modal-overlay hidden">
-      <div style="background: hsla(224, 71%, 6%, 0.95); border: 1px solid hsla(217, 32%, 22%, 0.8); border-radius: 12px; width: 90%; max-width: 340px; padding: 14px; box-shadow: 0 10px 30px rgba(0,0,0,0.8);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-          <h4 style="margin: 0; font-size: 0.88rem; color: var(--text-main); font-family: var(--font-heading);">⚙️ AI 模型网关配置</h4>
-          <button id="btn-close-ai-settings" style="background: none; border: none; color: var(--text-muted); font-size: 1.1rem; cursor: pointer;">✕</button>
-        </div>
-
-        <div class="input-group" style="margin-bottom: 8px;">
-          <label style="font-size: 0.72rem; color: var(--text-muted);">快速预设 (Provider Preset)</label>
-          <select id="ai-preset-select" style="width: 100%; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: #00f2fe; font-size: 0.76rem; padding: 5px 8px; border-radius: 6px; outline: none; cursor: pointer;">
-            <option value="apivale">Apivale (apivale.com 默认网关)</option>
-            <option value="deepseek">DeepSeek (deepseek-chat)</option>
-            <option value="openai">OpenAI (gpt-4o-mini / gpt-4o)</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama (本地 11434)</option>
-            <option value="custom">自定义 OpenAI 兼容接口 (Custom)</option>
-          </select>
-        </div>
-
-        <div class="input-group" style="margin-bottom: 8px;">
-          <label style="font-size: 0.72rem; color: var(--text-muted);">API 接口地址 (Base URL)</label>
-          <input type="text" id="ai-base-url" placeholder="https://apivale.com/v1" style="width: 100%; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.76rem; padding: 5px 8px; border-radius: 6px;">
-        </div>
-
-        <div class="input-group" style="margin-bottom: 8px;">
-          <label style="font-size: 0.72rem; color: var(--text-muted);">API 密钥 (API Key)</label>
-          <div style="display: flex; gap: 6px;">
-            <input type="password" id="ai-api-key" placeholder="sk-xxxxxxxxxxxxxxxx" style="flex: 1; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.76rem; padding: 5px 8px; border-radius: 6px;">
-            <button id="btn-toggle-key-visibility" class="btn btn-secondary" type="button" style="padding: 3px 6px; font-size: 0.7rem; flex-shrink: 0;" title="显示/隐藏密钥">👁️</button>
-          </div>
-        </div>
-
-        <div class="input-group" style="margin-bottom: 12px;">
-          <label style="font-size: 0.72rem; color: var(--text-muted);">模型名称 (Model Name)</label>
-          <input type="text" id="ai-model-name" placeholder="deepseek-v4.1-flash" style="width: 100%; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.76rem; padding: 5px 8px; border-radius: 6px;">
-        </div>
-
-        <div style="display: flex; gap: 8px;">
-          <button id="btn-test-ai-connection" class="btn btn-secondary" style="flex: 1; justify-content: center; padding: 6px; font-size: 0.74rem;">⚡ 测试连通性</button>
-          <button id="btn-save-ai-settings" class="btn btn-primary" style="flex: 1.2; justify-content: center; padding: 6px; font-size: 0.74rem;">💾 保存配置</button>
-        </div>
-        <div id="ai-test-result" style="margin-top: 8px; font-size: 0.72rem; text-align: center; display: none;"></div>
-      </div>
-    </div>
-
     <main class="main-content" style="display: flex; flex-direction: column; flex: 1; gap: 12px;">
-      <!-- Bridge & Gateway Status Card -->
-      <section class="card" style="padding: 10px 12px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
-          <div style="font-size: 0.74rem; color: var(--text-muted);">
-            <div>本地 Bridge: <span id="bridge-status-detail" style="color: var(--text-main);">检测中...</span></div>
-            <div style="margin-top: 2px;">当前模型: <span id="gateway-model-detail" style="color: #00f2fe;">未配置</span></div>
-          </div>
-          <button id="btn-sync-gateway" class="btn btn-secondary btn-sm" style="font-size: 0.7rem; padding: 4px 8px;" title="从本地 Bridge 同步网关配置">🔄 同步</button>
+      <!-- Bridge Status & Pairing Card -->
+      <section class="card" style="padding: 14px;">
+        <div class="card-header" style="margin-bottom: 10px;">
+          <h2 style="font-size: 0.88rem;">🔗 本地 Bridge 状态与配对</h2>
+          <span class="subtitle">仅持有配对令牌的本地客户端可操控浏览器</span>
         </div>
+
+        <div style="font-size: 0.76rem; color: var(--text-muted); margin-bottom: 10px;">
+          状态：<span id="bridge-status-detail" style="color: var(--text-main);">检测中...</span>
+        </div>
+
+        <div style="display: flex; gap: 6px;">
+          <input
+            type="password"
+            id="bridge-token-input"
+            autocomplete="off"
+            placeholder="粘贴 npx guihand --pair-token 输出的令牌"
+            title="本地 Bridge 配对令牌"
+            style="flex: 1; min-width: 0; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.75rem; padding: 6px 9px; border-radius: 6px;"
+          >
+          <button id="btn-save-bridge-token" class="btn btn-primary btn-sm" style="flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" title="保存配对令牌并重连">🔑 配对</button>
+        </div>
+
+        <div id="pairing-feedback" style="display: none; margin-top: 8px; font-size: 0.73rem; line-height: 1.4;"></div>
       </section>
 
-      <!-- Web Copilot Chat Panel -->
-      <section class="card chat-card" style="flex: 1; display: flex; flex-direction: column;">
-        <div class="card-header">
-          <h2>💬 GuiHand 网页伴侣</h2>
-          <span class="subtitle">基于当前标签页内容进行 AI 问答与分析</span>
+      <!-- Step-by-Step Pairing & Usage Guide Card -->
+      <section class="card" style="padding: 14px;">
+        <div class="card-header" style="margin-bottom: 10px;">
+          <h2 style="font-size: 0.86rem;">📖 配对与使用步骤</h2>
+          <span class="subtitle">点击任意指令右侧「复制」即可直接使用</span>
         </div>
 
-        <div class="chat-container" style="flex: 1; display: flex; flex-direction: column;">
-          <div id="chat-messages" class="chat-messages" style="flex: 1;">
-            <div class="msg msg-system">
-              💬 我是 GuiHand 网页伴侣。开启下方上下文开关后，我可以读取当前页面内容为您答疑、提取要点或总结。
+        <div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.74rem; line-height: 1.55; color: var(--text-normal);">
+          <!-- Recommended: native host -->
+          <div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;">⭐ 推荐：安装原生通道（免配对、更安全，一次即可）</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">本地克隆的源码根目录（或全局安装后用 guihand --install-native-host）：</div>
+            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --install-native-host</code>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --install-native-host" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+            </div>
+            <div style="color: var(--text-normal); margin-top: 4px;">
+              然后在 <code>chrome://extensions</code> 点 GuiHand 的 ↻ 重新加载，右上角显示 <strong style="color: #34d399;">已连接(原生)</strong> 即成功，可跳过下方第 1–2 步。
             </div>
           </div>
 
-          <div class="chat-controls">
-            <label class="checkbox-label">
-              <input type="checkbox" id="chk-use-context" checked>
-              <span>携带当前网页内容作为 AI 上下文</span>
-            </label>
-            <button id="btn-clear-chat" class="btn-clear" title="清空对话历史">🗑️</button>
+          <!-- Step 1 -->
+          <div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;">第 1 步（备选）：在终端获取本机配对令牌（三选一）</div>
+
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">Windows PowerShell：</div>
+            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx.cmd -y guihand --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="npx.cmd -y guihand --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+            </div>
+
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">macOS / Linux / Windows CMD：</div>
+            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="npx -y guihand --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+            </div>
+
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">本地克隆的源码根目录：</div>
+            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+            </div>
           </div>
 
-          <div class="chat-input-row">
-            <textarea id="chat-input" placeholder="输入您对网页的问题... (Shift+Enter换行，Enter发送)"></textarea>
-            <button id="btn-send-chat" class="btn btn-primary btn-icon" title="发送">
-              <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            </button>
+          <!-- Step 2 -->
+          <div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 3px;">第 2 步（备选）：粘贴令牌完成配对（仅首次需要）</div>
+            <div style="color: var(--text-normal);">
+              复制终端输出的最后一行令牌字符串，粘贴到上方输入框并点击 <strong>🔑 配对</strong>。右上角显示 <strong style="color: #34d399;">已配对(待机)</strong> 或 <strong style="color: #34d399;">已连接</strong> 即成功。
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;">第 3 步：在 AI 客户端发送指令验证</div>
+            <div style="color: var(--text-muted); font-size: 0.71rem; margin-bottom: 5px;">
+              回到已接入 GuiHand MCP 的 Orca / Claude Code / Cursor / Codex 对话框，直接发送（扩展侧无需填写大模型 API Key）：
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">列出我当前打开的 Chrome 标签页</span>
+                <button type="button" class="btn-copy" data-copy="列出我当前打开的 Chrome 标签页" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              </div>
+
+              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">读取当前 Chrome 标签页的正文内容并总结</span>
+                <button type="button" class="btn-copy" data-copy="读取当前 Chrome 标签页的正文内容并总结" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              </div>
+
+              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">在后台新开标签页打开 https://example.com 并提取页面元素</span>
+                <button type="button" class="btn-copy" data-copy="在后台新开标签页打开 https://example.com 并提取页面元素" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -119,7 +128,7 @@
 
     <!-- Footer -->
     <footer class="app-footer">
-      <span>GuiHand v2.3.0</span>
+      <span id="extension-version">GuiHand v0.1.1</span>
       <span class="divider">•</span>
       <span>Chrome DOM Automation Bridge</span>
     </footer>

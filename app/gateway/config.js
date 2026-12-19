@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { createSecretStore } = require("./keychain");
 
 const APIVALE_KEYS_URL = "https://apivale.com/keys";
 const APIVALE_WALLET_URL = "https://apivale.com/wallet";
@@ -198,8 +199,14 @@ function APIVALE_DEFAULT_OPENAI_URL() {
   return PROVIDERS.apivale.openaiBaseUrl;
 }
 
-function loadStoredGatewayState({ stateDir = defaultStateDir() } = {}) {
+function providerSecretAccount(providerId) {
+  const id = PROVIDERS[providerId] ? providerId : "apivale";
+  return `api_key_${id}`;
+}
+
+function readRawGatewayJson(stateDir) {
   let file = gatewayConfigPath(stateDir);
+  let isLegacy = false;
   try {
     if (
       !fs.existsSync(file) &&
@@ -212,32 +219,104 @@ function loadStoredGatewayState({ stateDir = defaultStateDir() } = {}) {
         ".opensky-desktop",
         "gateway.json",
       );
-      if (fs.existsSync(legacyFile)) file = legacyFile;
+      if (fs.existsSync(legacyFile)) {
+        file = legacyFile;
+        isLegacy = true;
+      }
     }
-    if (!fs.existsSync(file)) return {};
+    if (!fs.existsSync(file)) return { data: {}, file, isLegacy };
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed
-      : {};
+    const data =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed
+        : {};
+    return { data, file, isLegacy };
   } catch {
-    return {};
+    return { data: {}, file, isLegacy };
   }
 }
 
-function saveStoredGatewayState(patch = {}, { stateDir = defaultStateDir() } = {}) {
-  const current = loadStoredGatewayState({ stateDir });
-  const next = { ...current, ...patch, updatedAt: Date.now() };
+function writeRawGatewayJson(stateDir, payload) {
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = gatewayConfigPath(stateDir);
-  fs.writeFileSync(file, JSON.stringify(next, null, 2), {
+  fs.writeFileSync(file, JSON.stringify(payload, null, 2), {
     encoding: "utf8",
     mode: 0o600,
   });
-  return next;
 }
 
-function loadGatewayConfig({ stateDir = defaultStateDir(), env = process.env } = {}) {
-  const stored = loadStoredGatewayState({ stateDir });
+function loadStoredGatewayState({
+  stateDir = defaultStateDir(),
+  secretStore,
+} = {}) {
+  const store = secretStore || createSecretStore({ stateDir });
+  const { data, isLegacy } = readRawGatewayJson(stateDir);
+  const providerId = PROVIDERS[data.provider] ? data.provider : "apivale";
+  const account = providerSecretAccount(providerId);
+
+  // Transparently migrate any legacy plaintext apiKey out of gateway.json into OS Keychain.
+  if (Object.prototype.hasOwnProperty.call(data, "apiKey")) {
+    const legacyKey = typeof data.apiKey === "string" ? data.apiKey.trim() : "";
+    if (legacyKey) {
+      store.set(account, legacyKey);
+    }
+    const scrubbed = { ...data };
+    delete scrubbed.apiKey;
+    scrubbed.keyBackend = store.backend;
+    if (!isLegacy) {
+      try {
+        writeRawGatewayJson(stateDir, scrubbed);
+      } catch {}
+    }
+    const resolvedKey = store.get(account) || legacyKey;
+    return resolvedKey ? { ...scrubbed, apiKey: resolvedKey } : scrubbed;
+  }
+
+  const secret = store.get(account);
+  return secret ? { ...data, apiKey: secret } : { ...data };
+}
+
+function saveStoredGatewayState(
+  patch = {},
+  { stateDir = defaultStateDir(), secretStore } = {},
+) {
+  const store = secretStore || createSecretStore({ stateDir });
+  const { data: currentRaw } = readRawGatewayJson(stateDir);
+  const cleanCurrent = { ...currentRaw };
+  delete cleanCurrent.apiKey;
+
+  const nextProvider = PROVIDERS[patch.provider ?? cleanCurrent.provider]
+    ? patch.provider ?? cleanCurrent.provider
+    : "apivale";
+  const account = providerSecretAccount(nextProvider);
+
+  const cleanPatch = { ...patch };
+  if (Object.prototype.hasOwnProperty.call(cleanPatch, "apiKey")) {
+    const trimmed = String(cleanPatch.apiKey ?? "").trim();
+    if (trimmed) store.set(account, trimmed);
+    else store.delete(account);
+    delete cleanPatch.apiKey;
+  }
+
+  const diskNext = {
+    ...cleanCurrent,
+    ...cleanPatch,
+    keyBackend: store.backend,
+    updatedAt: Date.now(),
+  };
+  delete diskNext.apiKey;
+  writeRawGatewayJson(stateDir, diskNext);
+
+  const activeKey = store.get(account) || "";
+  return activeKey ? { ...diskNext, apiKey: activeKey } : diskNext;
+}
+
+function loadGatewayConfig({
+  stateDir = defaultStateDir(),
+  env = process.env,
+  secretStore,
+} = {}) {
+  const stored = loadStoredGatewayState({ stateDir, secretStore });
   return resolveGatewayConfig(stored, env);
 }
 

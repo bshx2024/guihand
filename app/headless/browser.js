@@ -5,6 +5,16 @@ const {
   DEFAULT_EXTENSION_DIR,
   createBridgeServer,
 } = require("./bridge-server");
+const { loadOrCreateBridgeToken, loadOrCreateIpcSecret } = require("./bridge-auth");
+const { connectIpc, defaultIpcPath } = require("../native/protocol");
+
+// Transport selection: "auto" (Native Messaging first, token-protected
+// WebSocket fallback), "native" (Native Messaging only) or "ws".
+function resolveTransport(explicit, fetchImpl) {
+  const raw = String(explicit || process.env.GUIHAND_TRANSPORT || "").toLowerCase();
+  if (raw === "native" || raw === "ws" || raw === "auto") return raw;
+  return fetchImpl === globalThis.fetch ? "auto" : "ws";
+}
 
 const DEFAULT_BRIDGE_URL = "http://127.0.0.1:3010";
 const DEFAULT_TIMEOUT_MS = 35_000;
@@ -152,8 +162,54 @@ function createBrowserBridge({
   autoStart,
   createServer = createBridgeServer,
   serverOptions = {},
+  token,
+  transport,
+  ipcPath,
+  ipcSecret,
 } = {}) {
   let activeRoot = normalizeBaseUrl(baseUrl);
+  const mode = resolveTransport(transport, fetchImpl);
+  const nativePath = ipcPath || defaultIpcPath();
+  let nativeClient = null;
+  let nativeConnecting = null;
+  let cachedIpcSecret = typeof ipcSecret === "string" && ipcSecret ? ipcSecret : null;
+
+  function getIpcSecret() {
+    if (!cachedIpcSecret) cachedIpcSecret = loadOrCreateIpcSecret();
+    return cachedIpcSecret;
+  }
+
+  // Returns an authenticated native-host client, or null when unavailable
+  // (in "auto" mode). Secrets are only loaded once a peer actually answers.
+  async function getNativeClient() {
+    if (mode === "ws") return null;
+    if (nativeClient && nativeClient.isOpen) return nativeClient;
+    if (!nativeConnecting) {
+      nativeConnecting = connectIpc({ ipcPath: nativePath, getSecret: getIpcSecret })
+        .then((client) => {
+          nativeClient = client;
+          client.onClose(() => {
+            if (nativeClient === client) nativeClient = null;
+          });
+          return client;
+        })
+        .finally(() => {
+          nativeConnecting = null;
+        });
+    }
+    try {
+      return await nativeConnecting;
+    } catch (error) {
+      if (mode === "native") {
+        throw Error(
+          `GuiHand native host unavailable (${error.message}). Run "guihand --install-native-host", ` +
+            "reload the GuiHand extension in chrome://extensions, and keep Chrome open.",
+        );
+      }
+      return null;
+    }
+  }
+
   const canAutoStart =
     typeof autoStart === "boolean"
       ? autoStart
@@ -161,6 +217,25 @@ function createBrowserBridge({
 
   let embeddedServer = null;
   let startPromise = null;
+  let cachedToken = typeof token === "string" && token ? token : null;
+
+  function getToken() {
+    if (!cachedToken) cachedToken = loadOrCreateBridgeToken();
+    return cachedToken;
+  }
+
+  function withAuth(options) {
+    // Never leak the pairing token to a non-loopback host.
+    if (!isLocalUrl(activeRoot)) {
+      throw Error(
+        `GuiHand bridge URL must be http://127.0.0.1 or http://localhost (got ${activeRoot}).`,
+      );
+    }
+    return {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${getToken()}` },
+    };
+  }
 
   async function ensureEmbeddedServer() {
     if (embeddedServer) return embeddedServer;
@@ -175,6 +250,7 @@ function createBrowserBridge({
         host,
         port,
         extensionDir,
+        token: getToken(),
         ...serverOptions,
       });
       try {
@@ -202,9 +278,10 @@ function createBrowserBridge({
     }
 
     let response;
+    const authed = withAuth(options);
     try {
       response = await fetchImpl(`${activeRoot}${pathName}`, {
-        ...options,
+        ...authed,
         signal: createBridgeSignal(signal, timeoutMs),
       });
     } catch (firstError) {
@@ -212,7 +289,7 @@ function createBrowserBridge({
         try {
           await ensureEmbeddedServer();
           response = await fetchImpl(`${activeRoot}${pathName}`, {
-            ...options,
+            ...authed,
             signal: createBridgeSignal(signal, timeoutMs),
           });
         } catch (retryError) {
@@ -247,6 +324,15 @@ function createBrowserBridge({
   }
 
   async function status(signal) {
+    const native = await getNativeClient();
+    if (native) {
+      const res = await native.request({ action: "__status" }, { timeoutMs: 5000, signal });
+      return {
+        ...res,
+        extensionPath: extensionDir,
+        connections: { total: 1, hasPrimary: true, primaryRole: "native" },
+      };
+    }
     const res = await requestJson("/api/status", { method: "GET" }, signal);
     return {
       mode: res.mode || "external",
@@ -259,6 +345,18 @@ function createBrowserBridge({
     const cleanData = data && typeof data === "object" ? { ...data } : {};
     const body = { action: actionName, data: cleanData };
     if (cleanData.tabId !== undefined) body.tabId = cleanData.tabId;
+
+    const native = await getNativeClient();
+    if (native) {
+      const result = await native.request(
+        { ...body, timeoutMs: Math.max(timeoutMs - 1000, 1000) },
+        { timeoutMs, signal },
+      );
+      if (result && result.success === false) {
+        throw Error(result.error || `Browser action "${actionName}" failed.`);
+      }
+      return result;
+    }
 
     const payload = await requestJson(
       "/api/action",
@@ -277,6 +375,10 @@ function createBrowserBridge({
   }
 
   async function close() {
+    if (nativeClient) {
+      nativeClient.close();
+      nativeClient = null;
+    }
     const srv = embeddedServer;
     embeddedServer = null;
     if (srv) await srv.close();
@@ -287,6 +389,9 @@ function createBrowserBridge({
       return activeRoot;
     },
     extensionDir,
+    get transport() {
+      return mode;
+    },
     status,
     action,
     close,
