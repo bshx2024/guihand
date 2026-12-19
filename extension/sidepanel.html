@@ -44,6 +44,12 @@
         </div>
 
         <div id="pairing-feedback" style="display: none; margin-top: 8px; font-size: 0.73rem; line-height: 1.4;"></div>
+
+        <div id="web-access-row" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-muted);">
+          <span style="flex: 1;">网页访问权限：<span id="web-access-status">检测中...</span></span>
+          <button id="btn-web-access" class="btn btn-primary btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" title="允许 GuiHand 读取和操作 http/https 网页 (可随时撤销)">授予网页访问权限</button>
+          <button id="btn-web-revoke" class="btn btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.72rem; padding: 5px 10px;" title="撤销后 Agent 将无法读取或操作网页">撤销</button>
+        </div>
       </section>
 
       <!-- Step-by-Step Pairing & Usage Guide Card -->

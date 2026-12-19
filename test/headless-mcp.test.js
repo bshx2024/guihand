@@ -32,6 +32,9 @@ process.env.GUIHAND_BRIDGE_TOKEN = TEST_BRIDGE_TOKEN;
 // Tests must never reach a real Chrome via the native host or touch the OS keychain.
 process.env.GUIHAND_TRANSPORT = "ws";
 process.env.GUIHAND_KEYCHAIN = "0";
+// Never read the user's real policy or write to the real audit log from tests.
+process.env.GUIHAND_AUDIT = "0";
+process.env.GUIHAND_POLICY = path.join(os.tmpdir(), "guihand-test-no-policy.json");
 process.env.GUIHAND_EXTENSION_IDS = "a".repeat(32);
 const TEST_EXT_ORIGIN = "chrome-extension://" + "a".repeat(32);
 const http = require("node:http");

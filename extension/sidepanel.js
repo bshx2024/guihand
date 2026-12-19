@@ -218,11 +218,44 @@ function initCopyButtons() {
   });
 }
 
+const WEB_ORIGINS = ['http://*/*', 'https://*/*'];
+
+async function renderWebAccess() {
+  const status = $('web-access-status');
+  const grant = $('btn-web-access');
+  const revoke = $('btn-web-revoke');
+  if (!status || !grant || !revoke) return;
+  let granted = false;
+  try {
+    granted = await chrome.permissions.contains({ origins: WEB_ORIGINS });
+  } catch {}
+  status.textContent = granted ? '已授予 (http/https)' : '未授予 (Agent 暂不能读取/操作网页)';
+  status.style.color = granted ? 'var(--success, #34d399)' : 'var(--warning, #fbbf24)';
+  grant.style.display = granted ? 'none' : '';
+  revoke.style.display = granted ? '' : 'none';
+}
+
+function initWebAccess() {
+  const grant = $('btn-web-access');
+  const revoke = $('btn-web-revoke');
+  // permissions.request must run directly inside the user gesture.
+  grant?.addEventListener('click', () => {
+    chrome.permissions.request({ origins: WEB_ORIGINS }).then(renderWebAccess, renderWebAccess);
+  });
+  revoke?.addEventListener('click', () => {
+    chrome.permissions.remove({ origins: WEB_ORIGINS }).then(renderWebAccess, renderWebAccess);
+  });
+  chrome.permissions.onAdded?.addListener(renderWebAccess);
+  chrome.permissions.onRemoved?.addListener(renderWebAccess);
+  renderWebAccess();
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   purgeLegacyPlaintextKeys();
   renderVersion();
   initBridgePairing();
   initCopyButtons();
+  initWebAccess();
 
   const badge = $('connection-badge');
   if (badge) {

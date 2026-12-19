@@ -174,6 +174,24 @@ args = ["-y", "guihand"]
 
 ---
 
+## 安全护栏
+
+- **高危操作人工确认**：向密码/卡号/验证码等字段输入、点击支付/删除/转账/发送类控件、危险组合键（`alt+f4`、`shift+delete`、`win+r` 等）、启动命令行工具，或在 `confirmDomains` 域名上操作时，均需确认。若 MCP 客户端支持 elicitation，GuiHand 会直接弹窗询问你；否则工具返回 `CONFIRMATION_REQUIRED` 和一次性令牌（5 分钟有效，绑定完全相同的参数），Agent 必须先征得你同意才能带令牌重试。
+- **范围策略**：可选的 `~/.guihand/policy.json`（或 `GUIHAND_POLICY=<路径>`）。只允许打开 `http`/`https` 网址；策略文件格式错误时服务拒绝启动（失败即关闭）。
+
+  ```json
+  {
+    "confirm": "sensitive",
+    "browser": { "allowDomains": [], "blockDomains": ["mybank.com"], "confirmDomains": ["github.com"] },
+    "desktop": { "allowApps": [], "blockApps": ["regedit"] }
+  }
+  ```
+  `"confirm": "off"` 或 `GUIHAND_CONFIRM=off` 可关闭确认（不推荐）。
+- **本地审计日志**：每次工具调用写入 `~/.guihand/audit.log`（JSONL，仅本人可读，5 MB 轮转）。输入/粘贴的文本、提示词、URL 查询参数和令牌均已脱敏。`GUIHAND_AUDIT=0` 关闭，`GUIHAND_AUDIT=<路径>` 改位置。
+- **最小扩展权限**：扩展安装时不再拥有网页访问权限，需在侧边栏点击「授予网页访问权限」（可随时撤销）。扩展自身还会拒绝 `chrome://`、扩展页、`file://`、`javascript:` 和 Chrome 应用商店，并只接受固定白名单内的远程动作。
+
+---
+
 ## 八、验证与测试
 
 ```sh

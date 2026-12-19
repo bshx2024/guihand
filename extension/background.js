@@ -756,6 +756,66 @@ function waitForTabLoaded(tabId, timeoutMs = 25000) {
 }
 
 // --------------------------------------------------------------------------
+// 5.9 远程指令安全护栏 (纵深防御：即使本地 Bridge 被滥用也无法越权)
+//   - 只允许白名单内的动作名
+//   - 只允许 http/https/about:blank，拒绝 chrome://、扩展页、file://、javascript: 等
+//   - 网页访问权限需用户在侧边栏显式授予 (optional_host_permissions)
+// --------------------------------------------------------------------------
+const WEB_ORIGINS = ['http://*/*', 'https://*/*'];
+const REMOTE_ACTIONS = new Set([
+  'open_sidepanel', 'create_tab', 'close_tab', 'navigate', 'click', 'type',
+  'screenshot', 'getElements', 'scroll', 'keypress', 'waitForElement',
+  'waitForLoad', 'getActiveTab', 'getTabContent', 'listTabs', 'cleanup_context',
+  'keep_video_playing',
+]);
+const NO_TAB_ACTIONS = new Set(['open_sidepanel', 'listTabs', 'cleanup_context', 'create_tab']);
+const PROTECTED_HOSTS = ['chromewebstore.google.com', 'chrome.google.com'];
+
+function isSafeWebUrl(url) {
+  if (!url || url === 'about:blank') return true;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return !PROTECTED_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch {
+    return false;
+  }
+}
+
+async function hasWebAccess() {
+  try {
+    return await chrome.permissions.contains({ origins: WEB_ORIGINS });
+  } catch {
+    return false;
+  }
+}
+
+async function guardRemoteAction(action, data = {}) {
+  if (!REMOTE_ACTIONS.has(action)) {
+    throw new Error(`GuiHand 扩展拒绝未授权的远程动作: ${action}`);
+  }
+  if ((action === 'navigate' || action === 'create_tab') && data.url && !isSafeWebUrl(data.url)) {
+    throw new Error('GuiHand 扩展仅允许打开 http/https 网页 (已拒绝 chrome://、扩展页、file://、javascript: 等)');
+  }
+  if (action === 'open_sidepanel' || action === 'listTabs') return;
+  if (!(await hasWebAccess())) {
+    throw new Error('GuiHand 尚未获得网页访问权限：请打开 GuiHand 侧边栏点击「授予网页访问权限」后重试');
+  }
+  if (NO_TAB_ACTIONS.has(action)) return;
+  const tabId = await resolveTabId(data.tabId);
+  const tab = await chrome.tabs.get(tabId);
+  const url = tab.pendingUrl || tab.url || '';
+  if (!isSafeWebUrl(url)) {
+    throw new Error(`GuiHand 扩展拒绝操作受保护页面 (${url.split('?')[0].slice(0, 80)})`);
+  }
+}
+
+async function handleRemoteAction(action, data = {}) {
+  await guardRemoteAction(action, data);
+  return handleBackgroundAction(action, data);
+}
+
+// --------------------------------------------------------------------------
 // 6. 统一底层标签页独立动作处理器 (彻底解耦全局 Active Tab，支持纯后台运行)
 // --------------------------------------------------------------------------
 async function handleBackgroundAction(action, data = {}) {
@@ -1340,7 +1400,7 @@ async function connectBridgeWebSocket() {
         if (sessionId !== undefined && mergedData.sessionId === undefined) mergedData.sessionId = sessionId;
 
         try {
-          const res = await handleBackgroundAction(action, mergedData);
+          const res = await handleRemoteAction(action, mergedData);
           bgWs.send(JSON.stringify({ id, type: 'response', data: res }));
         } catch (actErr) {
           bgWs.send(JSON.stringify({ id, type: 'response', error: actErr.message }));
@@ -1439,7 +1499,7 @@ function connectNativeHost() {
     if (sessionId !== undefined && mergedData.sessionId === undefined) mergedData.sessionId = sessionId;
     let reply;
     try {
-      const res = await handleBackgroundAction(action, mergedData);
+      const res = await handleRemoteAction(action, mergedData);
       reply = { id, type: 'response', data: res };
     } catch (actErr) {
       reply = { id, type: 'response', error: actErr.message };

@@ -18,9 +18,27 @@ const {
 } = require("./browser");
 const {
   APIVALE_PINNED_MODELS,
+  defaultStateDir,
   loadGatewayConfig,
   saveStoredGatewayState,
 } = require("../gateway/config");
+const {
+  loadPolicy,
+  checkUrl,
+  checkApp,
+  needsDomainChecks,
+  browserStepRisks,
+  desktopStepRisks,
+  controlRisk,
+  appLaunchRisk,
+  createConfirmations,
+} = require("./policy");
+const { redactArgs, resolveAuditPath, createAuditLog } = require("./audit");
+
+const CONFIRM_PROP = {
+  type: "string",
+  description: "CONFIRMATION_REQUIRED token; pass only after user approval.",
+};
 const {
   fetchGatewayModels,
   runGatewayChat,
@@ -262,6 +280,7 @@ function toolDefinitions({
             type: "boolean",
             description: "Include foreground desktop_controls on focus/launch (default true).",
           },
+          confirm: CONFIRM_PROP,
         },
         additionalProperties: false,
       },
@@ -391,6 +410,7 @@ function toolDefinitions({
               type: "boolean",
               description: "Native UIA button invoke (default true).",
             },
+            confirm: CONFIRM_PROP,
             slow: { type: "boolean" },
             controls: {
               type: "boolean",
@@ -451,6 +471,7 @@ function toolDefinitions({
               },
             },
             slow: { type: "boolean" },
+            confirm: CONFIRM_PROP,
             controls: {
               type: "boolean",
               description: "Return updated desktop_controls.",
@@ -512,6 +533,7 @@ function toolDefinitions({
               maximum: 50000,
               description: "Max Markdown chars when read='content' (default 8000).",
             },
+            confirm: CONFIRM_PROP,
           },
           additionalProperties: false,
         },
@@ -610,7 +632,17 @@ function createMcpServer({
   delay,
   now = () => performance.now(),
   snapshotTtlMs = SNAPSHOT_TTL_MS,
+  stateDir,
+  policy,
+  audit,
 } = {}) {
+  const resolvedStateDir = stateDir || defaultStateDir();
+  const activePolicy = policy || loadPolicy({ stateDir: resolvedStateDir });
+  const auditLog =
+    audit || createAuditLog({ file: resolveAuditPath({ stateDir: resolvedStateDir }) });
+  const confirmations = createConfirmations();
+  let clientCapabilities = {};
+  let requestClient = null;
   let cachedScreen = screen || null;
   let cachedDriver = driver || null;
   let cachedAccess = access || null;
@@ -659,6 +691,149 @@ function createMcpServer({
     return typeof activeScreen.activeBounds === "function"
       ? activeScreen.activeBounds()
       : activeScreen.bounds();
+  }
+
+  function policyError(message, flag) {
+    return Object.assign(Error(message), { [flag]: true });
+  }
+
+  // Human-in-the-loop gate for high-risk actions. Prefers MCP elicitation (the
+  // client shows a native prompt to the user); otherwise returns a single-use
+  // token the agent may only replay after asking the user.
+  async function confirmOrThrow(tool, params, reasons, signal, ctx) {
+    if (!reasons.length || readOnly || activePolicy.confirm === "off") return;
+    const summary = [...new Set(reasons)].join("; ");
+    if (params.confirm !== undefined) {
+      if (confirmations.consume(tool, params, params.confirm)) {
+        if (ctx) ctx.decision = "confirmed";
+        return;
+      }
+    }
+    if (clientCapabilities.elicitation && requestClient) {
+      let reply;
+      try {
+        reply = await requestClient(
+          "elicitation/create",
+          {
+            message: `GuiHand: the agent wants to run ${tool} — ${summary}. Allow this action?`,
+            requestedSchema: {
+              type: "object",
+              properties: {
+                approve: {
+                  type: "boolean",
+                  title: "Allow",
+                  description: `Allow ${tool}: ${summary}`,
+                },
+              },
+              required: ["approve"],
+            },
+          },
+          signal,
+        );
+      } catch (error) {
+        throw policyError(
+          `Action not confirmed (${error?.message || "elicitation failed"}). Nothing was executed.`,
+          "userDeclined",
+        );
+      }
+      if (reply?.action === "accept" && reply?.content?.approve === true) {
+        if (ctx) ctx.decision = "confirmed";
+        return;
+      }
+      throw policyError(
+        `The user declined ${tool} (${summary}). Nothing was executed.`,
+        "userDeclined",
+      );
+    }
+    const token = confirmations.issue(tool, params);
+    throw policyError(
+      `CONFIRMATION_REQUIRED: ${tool} involves ${summary}. Nothing was executed. ` +
+        "Describe exactly what will happen to the human user and ask for explicit approval. " +
+        `Only if the user approves, repeat the identical call adding "confirm": "${token}" ` +
+        "(single-use, expires in 5 minutes). Never approve on the user's behalf.",
+      "confirmationRequired",
+    );
+  }
+
+  async function tabUrlsFor(tabIds, signal) {
+    const tabs = await getBrowser().action("listTabs", {}, signal);
+    const list = Array.isArray(tabs) ? tabs : [];
+    if (tabIds === "active") return list.filter((t) => t.active).map((t) => t.url);
+    return tabIds.map((id) => {
+      const tab = list.find((t) => t.id === id);
+      if (!tab) throw policyError(`Tab ${id} not found; cannot verify it against GuiHand policy.`, "policyBlocked");
+      return tab.url;
+    });
+  }
+
+  // Scope (allow/block) checks plus risk classification, before any side effect.
+  async function enforcePolicy(name, params, signal, ctx) {
+    if (!params || typeof params !== "object" || Array.isArray(params)) return;
+    const reasons = [];
+    const deny = (reason) => {
+      throw policyError(`Blocked by GuiHand policy: ${reason}`, "policyBlocked");
+    };
+    const useUrl = (url, { confirmable = true } = {}) => {
+      const r = checkUrl(activePolicy, url);
+      if (!r.allowed) deny(r.reason);
+      if (r.confirm && confirmable) reasons.push(r.confirm);
+    };
+    const useApp = (app) => {
+      const r = checkApp(activePolicy, app);
+      if (!r.allowed) deny(r.reason);
+    };
+    const domainScoped = needsDomainChecks(activePolicy);
+
+    if (name === "browser_act" && !readOnly) {
+      const steps = sanitizeBrowserSteps(params.steps);
+      const explicitTabs = new Set();
+      let needActive = false;
+      let created = false;
+      for (const step of steps) {
+        if (step.action === "navigate" || step.action === "create_tab") useUrl(step.url);
+        if (step.action === "create_tab") {
+          created = true;
+          continue;
+        }
+        if (step.tabId !== undefined) explicitTabs.add(step.tabId);
+        else if (!created) needActive = true;
+      }
+      if (domainScoped) {
+        const urls = [];
+        if (explicitTabs.size) urls.push(...(await tabUrlsFor([...explicitTabs], signal)));
+        if (needActive) urls.push(...(await tabUrlsFor("active", signal)));
+        for (const url of urls) if (url && url !== "about:blank") useUrl(url);
+      }
+      reasons.push(...browserStepRisks(steps));
+    } else if (name === "browser_read" && domainScoped) {
+      const mode = params.mode || "content";
+      if (mode !== "tabs") {
+        const urls = await tabUrlsFor(
+          params.tabId !== undefined ? [params.tabId] : "active",
+          signal,
+        );
+        for (const url of urls) if (url && url !== "about:blank") useUrl(url, { confirmable: false });
+      }
+    } else if (name === "desktop_act" && !readOnly) {
+      const steps = sanitizeSteps(params.steps);
+      if (typeof params.window === "string" && params.window.trim()) {
+        useApp(params.window.trim());
+      } else if (activePolicy.desktop.allowApps.length) {
+        deny("desktop_act must lock window='<app>' when desktop.allowApps is configured.");
+      }
+      for (const step of steps) if (step.action === "open") useApp(step.text);
+      reasons.push(...desktopStepRisks(steps));
+    } else if (name === "desktop_windows" && !readOnly) {
+      const action = params.action || "list";
+      if (action === "focus" || action === "launch") {
+        useApp(params.query);
+        if (action === "launch") {
+          const risk = appLaunchRisk(params.query);
+          if (risk) reasons.push(risk);
+        }
+      }
+    }
+    await confirmOrThrow(name, params, reasons, signal, ctx);
   }
 
   const getRunner = (isSlow) => {
@@ -924,7 +1099,7 @@ function createMcpServer({
     }
   }
 
-  async function runTool(name, args, signal) {
+  async function runTool(name, args, signal, ctx) {
     const params = args == null ? {} : args;
     if (typeof params !== "object" || Array.isArray(params))
       throw Object.assign(Error("Tool arguments must be an object."), {
@@ -1087,6 +1262,8 @@ function createMcpServer({
           signal,
         );
         const { index, item } = entry;
+        const risk = controlRisk(item.name);
+        if (risk) await confirmOrThrow(name, params, [risk], signal, ctx);
         const useNative = item.role === "button" && params.native !== false;
         let method;
         if (useNative) {
@@ -1448,6 +1625,8 @@ function createMcpServer({
       const protocolVersion = SUPPORTED_PROTOCOLS.includes(requested)
         ? requested
         : DEFAULT_PROTOCOL;
+      const caps = params?.capabilities;
+      clientCapabilities = caps && typeof caps === "object" ? caps : {};
       return rpcResult(id, {
         protocolVersion,
         capabilities: { tools: {} },
@@ -1470,14 +1649,35 @@ function createMcpServer({
         return rpcError(id, -32602, "Missing tool name.");
       const controller = new AbortController();
       inFlight.set(id, controller);
+      const ctx = { decision: "allowed" };
+      const started = now();
+      const auditEntry = (extra) => {
+        auditLog.record({
+          tool: toolName,
+          args: redactArgs(params?.arguments),
+          decision: ctx.decision,
+          ms: Math.round(now() - started),
+          ...extra,
+        });
+      };
       try {
+        await enforcePolicy(toolName, params?.arguments, controller.signal, ctx);
         const result = await runTool(
           toolName,
           params?.arguments,
           controller.signal,
+          ctx,
         );
+        auditEntry({ ok: !result?.isError });
         return rpcResult(id, result);
       } catch (error) {
+        if (error?.policyBlocked) ctx.decision = "blocked";
+        else if (error?.confirmationRequired) ctx.decision = "confirmation_required";
+        else if (error?.userDeclined) ctx.decision = "declined";
+        auditEntry({
+          ok: false,
+          error: String(error?.message || error).slice(0, 200),
+        });
         if (error && typeof error.rpcCode === "number")
           return rpcError(id, error.rpcCode, error.message);
         let msg = error?.message || String(error);
@@ -1516,6 +1716,33 @@ function createMcpServer({
         output.write(JSON.stringify(payload) + "\n");
       };
 
+      // Server -> client requests (used for MCP elicitation confirmations).
+      const outgoing = new Map();
+      let nextOutgoingId = 1;
+      requestClient = (method, reqParams, signal) =>
+        new Promise((resolveReq, rejectReq) => {
+          const reqId = `guihand-${nextOutgoingId++}`;
+          const timer = setTimeout(() => {
+            outgoing.delete(reqId);
+            rejectReq(Error("confirmation timed out"));
+          }, 5 * 60_000);
+          const finish = (fn, value) => {
+            clearTimeout(timer);
+            outgoing.delete(reqId);
+            fn(value);
+          };
+          outgoing.set(reqId, {
+            resolve: (v) => finish(resolveReq, v),
+            reject: (e) => finish(rejectReq, e),
+          });
+          signal?.addEventListener(
+            "abort",
+            () => outgoing.get(reqId)?.reject(Error("Cancelled")),
+            { once: true },
+          );
+          write({ jsonrpc: "2.0", id: reqId, method, params: reqParams });
+        });
+
       const maybeDone = () => {
         if (closed && pending.size === 0) {
           close();
@@ -1531,6 +1758,17 @@ function createMcpServer({
           parsed = JSON.parse(line);
         } catch {
           write(rpcError(null, -32700, "Parse error"));
+          return;
+        }
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Object.hasOwn(parsed, "method") &&
+          outgoing.has(parsed.id)
+        ) {
+          const waiter = outgoing.get(parsed.id);
+          if (parsed.error) waiter.reject(Error(parsed.error.message || "client error"));
+          else waiter.resolve(parsed.result);
           return;
         }
         const task = Promise.resolve(handleMessage(parsed))
@@ -1550,6 +1788,8 @@ function createMcpServer({
 
       lines.on("close", () => {
         closed = true;
+        for (const waiter of [...outgoing.values()]) waiter.reject(Error("Client disconnected"));
+        requestClient = null;
         cancelAll();
         maybeDone();
       });

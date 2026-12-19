@@ -32,7 +32,7 @@
   ],
   "scripts": {
     "mcp": "node bin/guihand.js",
-    "test": "node --test test/headless-mcp.test.js test/native.test.js"
+    "test": "node --test test/headless-mcp.test.js test/native.test.js test/policy.test.js"
   },
   "dependencies": {
     "koffi": "^3.5.1"

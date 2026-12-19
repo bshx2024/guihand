@@ -152,6 +152,24 @@ Try asking your connected coding agent:
 
 ---
 
+## Safety Controls
+
+- **Human confirmation for high-risk actions** — typing into password/card/OTP fields, clicking pay/delete/transfer/send-style controls, dangerous key chords (`alt+f4`, `shift+delete`, `win+r`…), launching shells, or acting on `confirmDomains`. If your MCP client supports [elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation), GuiHand asks you directly; otherwise the tool returns `CONFIRMATION_REQUIRED` with a single-use token (5 min, bound to the exact arguments) that the agent may only replay after asking you.
+- **Scope policy** — optional `~/.guihand/policy.json` (or `GUIHAND_POLICY=<path>`). Only `http`/`https` URLs are ever opened; a malformed policy file makes the server refuse to start (fail closed).
+
+  ```json
+  {
+    "confirm": "sensitive",
+    "browser": { "allowDomains": [], "blockDomains": ["mybank.com"], "confirmDomains": ["github.com"] },
+    "desktop": { "allowApps": [], "blockApps": ["regedit"] }
+  }
+  ```
+  `"confirm": "off"` or `GUIHAND_CONFIRM=off` disables confirmations (not recommended).
+- **Local audit log** — every tool call is appended to `~/.guihand/audit.log` (JSONL, owner-only, rotated at 5 MB). Typed/pasted text, prompts, URL query strings and tokens are redacted. `GUIHAND_AUDIT=0` disables it, `GUIHAND_AUDIT=<path>` relocates it.
+- **Minimal extension permissions** — the extension has no install-time host access: click **Grant web access** in the sidepanel (revocable anytime). The extension itself also refuses `chrome://`, extension pages, `file://`, `javascript:` and the Chrome Web Store, and only accepts a fixed allowlist of remote actions.
+
+---
+
 ## Troubleshooting
 
 - **`浏览器插件未连接` / `Browser bridge unreachable`**:

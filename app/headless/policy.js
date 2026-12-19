@@ -1,0 +1,268 @@
+// Local safety policy: URL / app scope rules and high-risk action detection.
+//
+// Policy file: ~/.guihand/policy.json (override with GUIHAND_POLICY=<path>).
+// {
+//   "confirm": "sensitive",            // "sensitive" (default) | "off"
+//   "browser": {
+//     "allowDomains": [],              // non-empty => only these domains (and subdomains)
+//     "blockDomains": [],              // always refused
+//     "confirmDomains": []             // any action on these domains needs confirmation
+//   },
+//   "desktop": {
+//     "allowApps": [],                 // non-empty => desktop_act must lock window= to one of these
+//     "blockApps": []                  // refused for focus/launch/open/window
+//   }
+// }
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const ALLOWED_URL_SCHEMES = new Set(["http:", "https:"]);
+const SENSITIVE_FIELD_RE =
+  /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i;
+const HIGH_RISK_WORDS_RE =
+  /\b(pay|payment|checkout|purchase|buy now|place order|transfer|withdraw|delete|remove account|destroy|wipe|format|uninstall|send|submit order|confirm order)\b|付款|支付|结算|购买|下单|转账|提现|删除|注销|清空|卸载|格式化|发送|确认订单/i;
+const DANGEROUS_CHORDS = new Set([
+  "alt+f4",
+  "shift+delete",
+  "shift+del",
+  "ctrl+shift+delete",
+  "ctrl+shift+del",
+  "ctrl+alt+delete",
+  "ctrl+alt+del",
+  "win+r",
+  "meta+r",
+  "win+l",
+  "cmd+q",
+  "cmd+option+esc",
+  "cmd+backspace",
+  "cmd+delete",
+]);
+const DANGEROUS_APPS_RE =
+  /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh)$/i;
+
+function defaultPolicy() {
+  return {
+    confirm: "sensitive",
+    browser: { allowDomains: [], blockDomains: [], confirmDomains: [] },
+    desktop: { allowApps: [], blockApps: [] },
+    source: "default",
+  };
+}
+
+function strList(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((v) => typeof v === "string")
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function normalizePolicy(raw, source = "inline") {
+  const base = defaultPolicy();
+  if (!raw || typeof raw !== "object") return base;
+  const browser = raw.browser && typeof raw.browser === "object" ? raw.browser : {};
+  const desktop = raw.desktop && typeof raw.desktop === "object" ? raw.desktop : {};
+  return {
+    confirm: raw.confirm === "off" ? "off" : "sensitive",
+    browser: {
+      allowDomains: strList(browser.allowDomains),
+      blockDomains: strList(browser.blockDomains),
+      confirmDomains: strList(browser.confirmDomains),
+    },
+    desktop: {
+      allowApps: strList(desktop.allowApps),
+      blockApps: strList(desktop.blockApps),
+    },
+    source,
+  };
+}
+
+function loadPolicy({ stateDir, env = process.env } = {}) {
+  const file =
+    env.GUIHAND_POLICY ||
+    (stateDir ? path.join(stateDir, "policy.json") : null);
+  let policy = defaultPolicy();
+  if (file) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+      policy = normalizePolicy(raw, file);
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        // A broken policy must fail closed rather than silently allowing everything.
+        throw Error(`Invalid GuiHand policy file ${file}: ${error.message}`);
+      }
+    }
+  }
+  if (env.GUIHAND_CONFIRM === "off") policy.confirm = "off";
+  return policy;
+}
+
+function domainMatches(host, pattern) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  const p = String(pattern || "").toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
+  if (!h || !p) return false;
+  return h === p || h.endsWith("." + p);
+}
+
+function parseUrl(url) {
+  try {
+    return new URL(String(url));
+  } catch {
+    return null;
+  }
+}
+
+// Returns { allowed, reason, confirm } for a URL the agent wants to open or act on.
+function checkUrl(policy, url) {
+  if (url === undefined || url === null || url === "" || url === "about:blank") {
+    return { allowed: true };
+  }
+  const parsed = parseUrl(url);
+  if (!parsed) return { allowed: false, reason: `Invalid URL "${url}".` };
+  if (!ALLOWED_URL_SCHEMES.has(parsed.protocol)) {
+    return {
+      allowed: false,
+      reason: `URL scheme "${parsed.protocol}" is not allowed (only http/https).`,
+    };
+  }
+  const host = parsed.hostname;
+  const { allowDomains, blockDomains, confirmDomains } = policy.browser;
+  if (blockDomains.some((d) => domainMatches(host, d))) {
+    return { allowed: false, reason: `Domain "${host}" is blocked by GuiHand policy.` };
+  }
+  if (allowDomains.length && !allowDomains.some((d) => domainMatches(host, d))) {
+    return {
+      allowed: false,
+      reason: `Domain "${host}" is not in the GuiHand policy allowDomains list.`,
+    };
+  }
+  if (confirmDomains.some((d) => domainMatches(host, d))) {
+    return { allowed: true, confirm: `acting on protected domain "${host}"` };
+  }
+  return { allowed: true };
+}
+
+function appMatches(name, pattern) {
+  const n = String(name || "").trim().toLowerCase();
+  return Boolean(n) && (n === pattern || n.includes(pattern));
+}
+
+function checkApp(policy, name) {
+  const { allowApps, blockApps } = policy.desktop;
+  if (blockApps.some((p) => appMatches(name, p))) {
+    return { allowed: false, reason: `App "${name}" is blocked by GuiHand policy.` };
+  }
+  if (allowApps.length && !allowApps.some((p) => appMatches(name, p))) {
+    return {
+      allowed: false,
+      reason: `App "${name}" is not in the GuiHand policy allowApps list.`,
+    };
+  }
+  return { allowed: true };
+}
+
+function needsDomainChecks(policy) {
+  const b = policy.browser;
+  return b.allowDomains.length > 0 || b.blockDomains.length > 0 || b.confirmDomains.length > 0;
+}
+
+function normalizeChord(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .replace(/control/g, "ctrl")
+    .replace(/command/g, "cmd")
+    .replace(/windows|super/g, "win");
+}
+
+// Risk reasons (strings) for a list of sanitized browser steps.
+function browserStepRisks(steps) {
+  const reasons = [];
+  for (const step of steps) {
+    const sel = String(step.selector || "");
+    if (step.action === "type" && SENSITIVE_FIELD_RE.test(sel)) {
+      reasons.push(`typing into a sensitive field (${sel.slice(0, 80)})`);
+    }
+    if (step.action === "click") {
+      const label = `${sel} ${step.text || ""}`;
+      if (HIGH_RISK_WORDS_RE.test(label)) {
+        reasons.push(`clicking a high-risk control (${label.trim().slice(0, 80)})`);
+      }
+    }
+  }
+  return reasons;
+}
+
+function desktopStepRisks(steps) {
+  const reasons = [];
+  for (const step of steps) {
+    if (step.action === "press" && DANGEROUS_CHORDS.has(normalizeChord(step.text))) {
+      reasons.push(`pressing dangerous key chord "${step.text}"`);
+    }
+    if (step.action === "open" && DANGEROUS_APPS_RE.test(String(step.text || "").trim())) {
+      reasons.push(`opening a shell/system tool "${step.text}"`);
+    }
+  }
+  return reasons;
+}
+
+function controlRisk(name) {
+  return HIGH_RISK_WORDS_RE.test(String(name || ""))
+    ? `activating high-risk control "${String(name).slice(0, 80)}"`
+    : null;
+}
+
+function appLaunchRisk(query) {
+  return DANGEROUS_APPS_RE.test(String(query || "").trim())
+    ? `launching a shell/system tool "${query}"`
+    : null;
+}
+
+// Single-use confirmation tokens bound to the exact tool call.
+function createConfirmations({ ttlMs = 5 * 60_000, now = () => Date.now() } = {}) {
+  const tokens = new Map();
+  const fingerprint = (tool, params) => {
+    const { confirm: _ignored, ...rest } = params || {};
+    return crypto
+      .createHash("sha256")
+      .update(tool + "\0" + JSON.stringify(rest))
+      .digest("hex");
+  };
+  const prune = () => {
+    const t = now();
+    for (const [k, v] of tokens) if (v.expires <= t) tokens.delete(k);
+  };
+  return {
+    issue(tool, params) {
+      prune();
+      const token = crypto.randomBytes(6).toString("hex");
+      tokens.set(token, { fp: fingerprint(tool, params), expires: now() + ttlMs });
+      return token;
+    },
+    consume(tool, params, token) {
+      prune();
+      if (typeof token !== "string" || !tokens.has(token)) return false;
+      const entry = tokens.get(token);
+      tokens.delete(token);
+      return entry.fp === fingerprint(tool, params);
+    },
+  };
+}
+
+module.exports = {
+  defaultPolicy,
+  normalizePolicy,
+  loadPolicy,
+  domainMatches,
+  checkUrl,
+  checkApp,
+  needsDomainChecks,
+  browserStepRisks,
+  desktopStepRisks,
+  controlRisk,
+  appLaunchRisk,
+  createConfirmations,
+  SENSITIVE_FIELD_RE,
+  HIGH_RISK_WORDS_RE,
+};
