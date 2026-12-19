@@ -14,7 +14,7 @@
 
 ### Prerequisites
 
-- **Node.js `>= 20.0.0`** on `PATH` (check with `node -v`).
+- **Node.js `>= 22.0.0`** on `PATH` (check with `node -v`).
 - **From source**: run `npm install` once inside the repository to install the native FFI dependency (`koffi`).
 
 ---
@@ -179,7 +179,7 @@ Try asking your connected coding agent:
   4. If the badge shows **未配对** / **令牌无效**, re-run `npx -y guihand --pair-token` and paste the token again. Optionally set `GUIHAND_EXTENSION_IDS=<extension id>` to additionally allow your own extension build (only the official pinned ID is accepted by default).
   5. Choose the transport with `GUIHAND_TRANSPORT=auto|native|ws` (default `auto`: Native Messaging first, token WebSocket fallback).
 - **API key storage**: LLM API keys are stored in the OS keychain. Plaintext keys in legacy `~/.guihand/gateway.json` are migrated and scrubbed automatically on first read; without a keychain (e.g. headless Linux) GuiHand falls back to `~/.guihand/.secrets.json` (0600).
-- **`Cannot find module 'koffi'`**: Run `npm install` in the repository root with Node.js `>= 20.0.0`.
+- **`Cannot find module 'koffi'`**: Run `npm install` in the repository root with Node.js `>= 22.0.0`.
 - **macOS permissions**: Grant **Accessibility** and **Screen Recording** permissions to your terminal / IDE if desktop automation cannot inspect or click windows.
 
 ---

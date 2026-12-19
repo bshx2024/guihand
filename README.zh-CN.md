@@ -8,7 +8,7 @@
 
 ## 一、环境准备
 
-1. **Node.js `>= 20.0.0`**：在终端运行 `node -v` 确认版本。
+1. **Node.js `>= 22.0.0`**：在终端运行 `node -v` 确认版本。
 2. **源码运行需安装依赖**：如果是从源码克隆仓库，先在项目根目录执行一次：
    ```sh
    npm install
@@ -147,7 +147,7 @@ args = ["-y", "guihand"]
 - 传输方式可用 `GUIHAND_TRANSPORT=auto|native|ws` 指定（默认 `auto`：优先原生通道，不可用时回退令牌 WebSocket）。
 - 大模型 API Key 保存在系统钥匙串中，旧版 `~/.guihand/gateway.json` 里的明文 Key 会在首次读取时自动迁移并从文件中抹除；无钥匙串环境（如无桌面的 Linux）回退为 `~/.guihand/.secrets.json`（0600）。
 2. **提示 `Cannot find module 'koffi'`**
-   - 在项目根目录运行 `npm install`，并确保 Node.js 版本 `>= 20.0.0`。
+   - 在项目根目录运行 `npm install`，并确保 Node.js 版本 `>= 22.0.0`。
 3. **macOS 下无法读取窗口控件或截图空白**
    - 请在「系统设置 → 隐私与安全性」中为终端 / IDE 开启 **辅助功能（Accessibility）** 和 **屏幕录制（Screen Recording）** 权限。
 
