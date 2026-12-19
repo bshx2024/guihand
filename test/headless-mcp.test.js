@@ -1663,10 +1663,12 @@ test("browser_read supports pagination-aware truncation and compact null-free in
 });
 
 test("bridge clamps action timeouts and strips multiline stack traces from HTTP error responses", async () => {
+  const freePort = await reserveFreePort();
   const srv = createBridgeServer({
-    port: 0,
-    connectGraceMs: 0,
+    port: freePort,
+    connectGraceMs: 50,
     defaultActionTimeoutMs: 500,
+    unref: false,
     token: TEST_BRIDGE_TOKEN,
   });
   const started = await srv.start();
@@ -1675,24 +1677,27 @@ test("bridge clamps action timeouts and strips multiline stack traces from HTTP 
     await new Promise((resolve, reject) => {
       ws.addEventListener("open", () => {
         ws.send(JSON.stringify({ type: "hello", role: "background", token: TEST_BRIDGE_TOKEN }));
-        resolve();
+      });
+      ws.addEventListener("message", (event) => {
+        const msg = JSON.parse(String(event.data));
+        if (msg.type === "auth_ok") {
+          resolve();
+          return;
+        }
+        if (!msg.id) return;
+        if (msg.action === "explode") {
+          ws.send(
+            JSON.stringify({
+              id: msg.id,
+              type: "response",
+              error: "Action blocked\n    at internalFrame (background.js:999:1)",
+            }),
+          );
+          return;
+        }
+        ws.send(JSON.stringify({ id: msg.id, type: "response", data: { ok: true } }));
       });
       ws.addEventListener("error", reject);
-    });
-    ws.addEventListener("message", (event) => {
-      const msg = JSON.parse(String(event.data));
-      if (!msg.id) return;
-      if (msg.action === "explode") {
-        ws.send(
-          JSON.stringify({
-            id: msg.id,
-            type: "response",
-            error: "Action blocked\n    at internalFrame (background.js:999:1)",
-          }),
-        );
-        return;
-      }
-      ws.send(JSON.stringify({ id: msg.id, type: "response", data: { ok: true } }));
     });
 
     const badJson = await fetch(`${started.baseUrl}/api/action`, {
