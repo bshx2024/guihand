@@ -721,14 +721,15 @@ const MAX_TAB_LOAD_TIMEOUT_MS = 120000;
 function clampActionTimeout(timeoutMs, fallbackMs = 25000) {
   const n = Number(timeoutMs);
   if (!Number.isFinite(n) || n <= 0) return fallbackMs;
-  return Math.min(Math.max(Math.trunc(n), MIN_TAB_LOAD_TIMEOUT_MS), MAX_TAB_LOAD_TIMEOUT_MS);
+  const ms = Math.trunc(n);
+  if (ms < MIN_TAB_LOAD_TIMEOUT_MS) return MIN_TAB_LOAD_TIMEOUT_MS;
+  if (ms > MAX_TAB_LOAD_TIMEOUT_MS) return MAX_TAB_LOAD_TIMEOUT_MS;
+  return ms;
 }
 
 function waitForTabLoaded(tabId, timeoutMs = 25000) {
-  const safeTimeoutMs = Math.min(
-    Math.max(clampActionTimeout(timeoutMs, 25000), MIN_TAB_LOAD_TIMEOUT_MS),
-    MAX_TAB_LOAD_TIMEOUT_MS
-  );
+  const clamped = clampActionTimeout(timeoutMs, 25000);
+  const safeTimeoutMs = clamped <= MAX_TAB_LOAD_TIMEOUT_MS ? clamped : MAX_TAB_LOAD_TIMEOUT_MS;
   return new Promise((resolve) => {
     let finished = false;
     const start = Date.now();
