@@ -69,6 +69,7 @@ args = ["-y", "guihand"]
 1. 在 Chrome（或 Edge / Chromium 内核浏览器）地址栏打开 `chrome://extensions/`。
 2. 打开右上角的 **开发者模式（Developer mode）**。
 3. 点击左上角 **加载已解压的扩展程序（Load unpacked）**，选择本项目下的 [`extension/`](./extension) 文件夹。
+   - *如果你是通过 `npx -y guihand` 安装、本地没有克隆源码*：先让 AI 客户端调用一次 `browser_status`，复制返回的 `extensionPath` 目录路径即可直接加载（或从 GitHub 仓库下载 [`extension/`](./extension) 目录）。
 4. 点击浏览器右上角扩展图标打开 **GuiHand 侧边栏**：
    - 当 Agent 首次调用任意 `browser_*` 工具时，GuiHand 会自动在本地 `127.0.0.1:3010` 启动（或复用）WebSocket 桥接服务。
    - 连接成功后，侧边栏右上角状态徽章会变为绿色 **已连接**（本地 Bridge 显示 `127.0.0.1:3010 (在线)`）。
@@ -116,3 +117,35 @@ args = ["-y", "guihand"]
    - 在项目根目录运行 `npm install`，并确保 Node.js 版本 `>= 20.0.0`。
 3. **macOS 下无法读取窗口控件或截图空白**
    - 请在「系统设置 → 隐私与安全性」中为终端 / IDE 开启 **辅助功能（Accessibility）** 和 **屏幕录制（Screen Recording）** 权限。
+
+---
+
+## 七、暴露的 MCP 工具清单（`guihand`）
+
+### 桌面 GUI 操控（`desktop_*`）
+- `desktop_windows` — **零截图窗口与软件启动器**：列出所有显示器上的已打开窗口（自动脱敏标题中的密钥/隐私信息），原地聚焦任意窗口而不打乱多屏布局（支持 `moveToPrimary: true`），或安全启动桌面 / 开始菜单 `.lnk` 快捷方式（如 `豆包`、`微信`，自动拦截卸载程序）并在一次调用内返回其 UIA 控件树。
+- `desktop_controls` — 读取当前前台窗口在其所在显示器上的可见交互控件（`button`、`input`、`combobox`、`link`、`tab`、`radio`、`checkbox`、`menuitem`、`switch`，以及通过 `query` 或 `role="listitem"` 按需读取列表项），返回 `0–1000` 归一化坐标，零图像 Token 消耗且绝不回传输入框内已键入的文本。
+- `desktop_click_control` — 按 `index` 或唯一 `name` 触发控件：按钮支持原生 UIA 调用（`native: true`）且不移动物理鼠标；输入框等控件执行多屏坐标校验后点击。
+- `desktop_act` — 单次批量执行 1–8 步桌面动作（`open`、`move`、`click`、`double_click`、`right_click`、`scroll`、`press` 含 `f1`–`f12`、`type`、`paste` 原子 UTF-16 剪贴板粘贴、`wait` 自定义毫秒），支持显式 `window` 焦点锁定、跨屏坐标防漂移与人工接管保护。
+- `desktop_screenshot` — 截取主屏（`<= 1440px` JPEG）或无损 PNG 局部裁切区域（`crop`，`0–1000` 坐标）。
+- `desktop_status` — 返回屏幕边界、鼠标指针坐标、运行平台及 `open` 允许的应用/目录白名单。
+
+### Chrome 浏览器桥接（`browser_*`）
+- `browser_status` — 检查本地 `3010` 桥接模式（`embedded` / `external`）、随包扩展目录路径（`extensionPath`）、当前 WebSocket 连接数与并发状态。
+- `browser_read` — 读取当前激活或后台 Chrome 标签页（`tabId`）：`mode="content"`（Markdown 正文）、`mode="elements"`（精简 DOM 选择器）、`mode="tabs"`（标签页列表）或 `mode="screenshot"`。
+- `browser_act` — 单次批量执行 1–8 步浏览器操作（`create_tab`、`close_tab`、`navigate`、`wait`、`click`、`type`、`scroll`、`keypress`），自动传递 `tabId` 并支持操作后顺带 `read`。
+
+### 第三方大模型网关（`llm_*`）
+- `llm_status` — 查看当前激活的网关供应商、脱敏密钥状态、置顶及可用模型（`refreshModels: true` 可实时拉取 `/v1/models`）。
+- `llm_chat` — 调用已配置的网关模型（或通过 `model` 临时覆盖），支持通过 `includeScreenshot: true` 附带桌面截图或局部 `crop` 进行多模态视觉分析。
+
+---
+
+## 八、验证与测试
+
+```sh
+node --test test/headless-mcp.test.js
+orca plugin validate . --json
+orca plugin check . --json
+orca plugin test . --json
+```

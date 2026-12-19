@@ -68,6 +68,7 @@ args = ["-y", "guihand"]
 1. Open `chrome://extensions/` in Chrome (or Edge / Chromium).
 2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked** and select this repository's [`extension/`](./extension) folder.
+   - *Using `npx -y guihand` without cloning?* Ask your agent to run `browser_status` first and copy the returned `extensionPath` directory, or clone/download [`extension/`](./extension) from the repository.
 4. Click the **GuiHand** extension icon (or open the Chrome Side Panel) to inspect the connection badge:
    - When an agent calls any `browser_*` tool, GuiHand auto-starts the local WebSocket bridge on `127.0.0.1:3010` (or reuses an existing bridge on port `3010`).
    - Once connected, the sidepanel badge turns green (**已连接** / `127.0.0.1:3010 (在线)`).
