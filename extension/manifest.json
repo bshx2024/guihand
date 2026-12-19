@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "GuiHand",
+  "version": "2.3.0",
+  "description": "GuiHand Chrome DOM automation bridge & web copilot for AI coding agents (L4 isolated background tabs).",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "sidePanel",
+    "debugger",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Open GuiHand Sidepanel"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

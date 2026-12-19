@@ -1,0 +1,43 @@
+{
+  "name": "guihand",
+  "version": "0.1.1",
+  "description": "GuiHand — Native GUI hands across Desktop & Chrome for coding agents, with built-in multi-provider AI gateway.",
+  "homepage": "https://guihand.com",
+  "license": "MIT",
+  "main": "bin/guihand.js",
+  "bin": {
+    "guihand": "bin/guihand.js"
+  },
+  "files": [
+    "bin/",
+    "app/",
+    "extension/",
+    "src/",
+    "orca-plugin.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "guihand",
+    "mcp",
+    "model-context-protocol",
+    "desktop-automation",
+    "browser-automation",
+    "ui-automation",
+    "ai-agent",
+    "orca",
+    "claude-code",
+    "codex",
+    "apivale"
+  ],
+  "scripts": {
+    "mcp": "node bin/guihand.js",
+    "test": "node --test test/headless-mcp.test.js"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

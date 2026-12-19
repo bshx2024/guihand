@@ -1,0 +1,73 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "id": "guihand",
+  "name": "GuiHand",
+  "version": "0.1.1",
+  "license": "MIT",
+  "description": "Native GUI hands across Desktop & Chrome for coding agents, with one-click Apivale (https://apivale.com) & custom LLM gateway.",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "workspace:read"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "ai-gateway",
+        "title": "AI 模型网关",
+        "icon": "zap",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "gateway.status",
+        "title": "GuiHand: 查看当前 AI 模型网关状态"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "ai-gateway-status",
+        "text": "Apivale: 待激活 (点右侧闪电配置)",
+        "icon": "zap",
+        "tone": "warning",
+        "tooltip": "打开右侧边栏「AI 模型网关」配置 Apivale 或第三方大模型",
+        "command": "gateway.status"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "guihand",
+        "command": "node",
+        "args": ["bin/guihand.js"]
+      }
+    ]
+  }
+}
