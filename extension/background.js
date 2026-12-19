@@ -715,7 +715,20 @@ async function resolveTabId(providedTabId) {
   throw new Error('未提供有效 tabId 且当前无活跃标签页');
 }
 
+const MIN_TAB_LOAD_TIMEOUT_MS = 100;
+const MAX_TAB_LOAD_TIMEOUT_MS = 120000;
+
+function clampActionTimeout(timeoutMs, fallbackMs = 25000) {
+  const n = Number(timeoutMs);
+  if (!Number.isFinite(n) || n <= 0) return fallbackMs;
+  return Math.min(Math.max(Math.trunc(n), MIN_TAB_LOAD_TIMEOUT_MS), MAX_TAB_LOAD_TIMEOUT_MS);
+}
+
 function waitForTabLoaded(tabId, timeoutMs = 25000) {
+  const safeTimeoutMs = Math.min(
+    Math.max(clampActionTimeout(timeoutMs, 25000), MIN_TAB_LOAD_TIMEOUT_MS),
+    MAX_TAB_LOAD_TIMEOUT_MS
+  );
   return new Promise((resolve) => {
     let finished = false;
     const start = Date.now();
@@ -731,7 +744,7 @@ function waitForTabLoaded(tabId, timeoutMs = 25000) {
         cleanup();
         resolve({ loaded: false, timeout: true, elapsed: Date.now() - start });
       }
-    }, timeoutMs);
+    }, safeTimeoutMs);
 
     const listener = (updatedTabId, changeInfo) => {
       if (updatedTabId === tabId && changeInfo.status === 'complete') {
@@ -1156,8 +1169,9 @@ async function handleBackgroundAction(action, data = {}) {
     const targetTabId = await resolveTabId(data.tabId);
     refreshTabWatchdog(targetTabId);
     const { selector, timeout = 10000 } = data;
+    const safeTimeout = clampActionTimeout(timeout, 10000);
     const start = Date.now();
-    while (Date.now() - start < timeout) {
+    while (Date.now() - start < safeTimeout) {
       const res = await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
         func: (sel) => !!document.querySelector(sel),
@@ -1168,7 +1182,7 @@ async function handleBackgroundAction(action, data = {}) {
       }
       await new Promise(r => setTimeout(r, 400));
     }
-    throw new Error(`等待元素 [${selector}] 超时 (${timeout}ms)`);
+    throw new Error(`等待元素 [${selector}] 超时 (${safeTimeout}ms)`);
   }
 
   // 6.11 等待页面加载完成

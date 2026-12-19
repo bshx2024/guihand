@@ -18,6 +18,16 @@ const DEFAULT_BRIDGE_HOST = "127.0.0.1";
 const DEFAULT_BRIDGE_PORT = 3010;
 const DEFAULT_EXTENSION_DIR = path.resolve(__dirname, "../../extension");
 const WS_AUTH_TIMEOUT_MS = 5000;
+const MIN_ACTION_TIMEOUT_MS = 100;
+const MAX_ACTION_TIMEOUT_MS = 120_000;
+const MAX_CONNECT_WAIT_MS = 30_000;
+
+function sanitizeClientErrorMessage(raw, fallback = "Extension reported an error.") {
+  if (typeof raw !== "string") return fallback;
+  const firstLine = raw.split(/\r?\n/u)[0].trim();
+  if (!firstLine) return fallback;
+  return firstLine.length > 500 ? `${firstLine.slice(0, 497)}...` : firstLine;
+}
 
 function createSemaphore(max) {
   let active = 0;
@@ -244,31 +254,41 @@ function attachWsClient(socket, head, handlers) {
 }
 
 function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
     req.on("data", (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_HTTP_BODY_BYTES) {
-        reject(Error("Request body too large."));
+        finish({ ok: false, status: 413, error: "Request body too large." });
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString("utf8").trim();
       if (!raw) {
-        resolve({});
+        finish({ ok: true, body: {} });
         return;
       }
       try {
-        resolve(JSON.parse(raw));
+        finish({ ok: true, body: JSON.parse(raw) });
       } catch {
-        reject(Error("Invalid JSON request body."));
+        finish({ ok: false, status: 400, error: "Invalid JSON request body." });
       }
     });
-    req.on("error", reject);
+    req.on("error", () => {
+      finish({ ok: false, status: 400, error: "Failed to read request body." });
+    });
   });
 }
 
@@ -323,16 +343,18 @@ function createBridgeServer({
     if (getActiveClient()) {
       return Promise.resolve(true);
     }
-    if (!timeoutMs || timeoutMs <= 0) {
+    const rawWait = Number(timeoutMs);
+    if (!Number.isFinite(rawWait) || rawWait <= 0) {
       return Promise.resolve(false);
     }
+    const safeWaitMs = Math.min(Math.max(Math.trunc(rawWait), 10), MAX_CONNECT_WAIT_MS);
     return new Promise((resolve) => {
       const waiter = {
         resolve,
         timer: setTimeout(() => {
           connectWaiters.delete(waiter);
           resolve(Boolean(getActiveClient()));
-        }, timeoutMs),
+        }, safeWaitMs),
       };
       if (unref && typeof waiter.timer.unref === "function") {
         waiter.timer.unref();
@@ -346,8 +368,18 @@ function createBridgeServer({
     if (!entry) return false;
     clearTimeout(entry.timer);
     pendingRequests.delete(id);
-    if (error) entry.reject(Error(String(error)));
-    else entry.resolve(data);
+    if (error) {
+      entry.resolve({
+        ok: false,
+        status: 502,
+        error: sanitizeClientErrorMessage(
+          typeof error === "string" ? error : null,
+          "Extension action failed.",
+        ),
+      });
+    } else {
+      entry.resolve({ ok: true, data });
+    }
     return true;
   }
 
@@ -358,31 +390,41 @@ function createBridgeServer({
     const activeClient = getActiveClient();
 
     if (!activeClient) {
-      throw Error(
-        `Chrome extension is not connected to the local bridge (${host}:${actualPort}). Open chrome://extensions/, enable Developer mode, click "Load unpacked", and select: ${extensionDir} . Then paste the pairing token (run \`npx guihand --pair-token\`) into the extension sidepanel.`,
-      );
+      return {
+        ok: false,
+        status: 503,
+        error: `Chrome extension is not connected to the local bridge (${host}:${actualPort}). Open chrome://extensions/, enable Developer mode, click "Load unpacked", and select: ${extensionDir} . Then paste the pairing token (run \`npx guihand --pair-token\`) into the extension sidepanel.`,
+      };
     }
 
     const requestId = crypto.randomBytes(6).toString("hex");
-    const timeoutMs =
-      typeof data.timeout === "number" && data.timeout > 0
-        ? Math.max(data.timeout + 2000, defaultActionTimeoutMs)
-        : defaultActionTimeoutMs;
+    const baseDefaultMs = Math.min(
+      Math.max(Math.trunc(Number(defaultActionTimeoutMs) || 25_000), MIN_ACTION_TIMEOUT_MS),
+      MAX_ACTION_TIMEOUT_MS,
+    );
+    const requestedMs =
+      typeof data.timeout === "number" && Number.isFinite(data.timeout) && data.timeout > 0
+        ? Math.trunc(data.timeout) + 2000
+        : baseDefaultMs;
+    const timeoutMs = Math.min(
+      Math.max(requestedMs, baseDefaultMs, MIN_ACTION_TIMEOUT_MS),
+      MAX_ACTION_TIMEOUT_MS,
+    );
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (pendingRequests.has(requestId)) {
           pendingRequests.delete(requestId);
-          reject(
-            Error(
-              `Chrome extension timed out executing "${action}" (${Math.round(timeoutMs / 1000)}s).`,
-            ),
-          );
+          resolve({
+            ok: false,
+            status: 504,
+            error: `Chrome extension timed out executing "${action}" (${Math.round(timeoutMs / 1000)}s).`,
+          });
         }
       }, timeoutMs);
       if (unref && typeof timer.unref === "function") timer.unref();
 
-      pendingRequests.set(requestId, { resolve, reject, timer });
+      pendingRequests.set(requestId, { resolve, timer });
 
       const payload = {
         id: requestId,
@@ -470,7 +512,12 @@ function createBridgeServer({
     if (pathname === "/api/action" && req.method === "POST") {
       let release = null;
       try {
-        const parsed = await readJsonBody(req);
+        const bodyRes = await readJsonBody(req);
+        if (!bodyRes.ok) {
+          sendJson(res, bodyRes.status, { error: bodyRes.error });
+          return;
+        }
+        const parsed = bodyRes.body;
         const action = parsed?.action;
         if (!action || typeof action !== "string") {
           sendJson(res, 400, { error: "Missing action name." });
@@ -488,10 +535,14 @@ function createBridgeServer({
         }
 
         release = await semaphore.acquire();
-        const result = await dispatchExtensionAction(action, data);
-        sendJson(res, 200, { success: true, data: result });
-      } catch (error) {
-        sendJson(res, 500, { error: error?.message || String(error) });
+        const outcome = await dispatchExtensionAction(action, data);
+        if (!outcome.ok) {
+          sendJson(res, outcome.status, { error: outcome.error });
+          return;
+        }
+        sendJson(res, 200, { success: true, data: outcome.data });
+      } catch {
+        sendJson(res, 500, { error: "Internal bridge error." });
       } finally {
         if (release) release();
       }
@@ -658,7 +709,7 @@ function createBridgeServer({
     for (const [id, entry] of pendingRequests.entries()) {
       clearTimeout(entry.timer);
       pendingRequests.delete(id);
-      entry.reject(Error("Bridge server closed."));
+      entry.resolve({ ok: false, status: 503, error: "Bridge server closed." });
     }
     for (const client of clients) {
       client.close();

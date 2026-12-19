@@ -1661,3 +1661,76 @@ test("browser_read supports pagination-aware truncation and compact null-free in
   assert.equal(serializedTools, JSON.stringify(toolsB.result.tools));
   assert.ok(serializedTools.length < 8500, `Expected compact static schema <8500 chars, got ${serializedTools.length}`);
 });
+
+test("bridge clamps action timeouts and strips multiline stack traces from HTTP error responses", async () => {
+  const srv = createBridgeServer({
+    port: 0,
+    connectGraceMs: 0,
+    defaultActionTimeoutMs: 500,
+    token: TEST_BRIDGE_TOKEN,
+  });
+  const started = await srv.start();
+  const ws = new WebSocket(`ws://127.0.0.1:${started.port}`);
+  try {
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ type: "hello", role: "background", token: TEST_BRIDGE_TOKEN }));
+        resolve();
+      });
+      ws.addEventListener("error", reject);
+    });
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(String(event.data));
+      if (!msg.id) return;
+      if (msg.action === "explode") {
+        ws.send(
+          JSON.stringify({
+            id: msg.id,
+            type: "response",
+            error: "Action blocked\n    at internalFrame (background.js:999:1)",
+          }),
+        );
+        return;
+      }
+      ws.send(JSON.stringify({ id: msg.id, type: "response", data: { ok: true } }));
+    });
+
+    const badJson = await fetch(`${started.baseUrl}/api/action`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_BRIDGE_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: "{not-json",
+    });
+    assert.equal(badJson.status, 400);
+    assert.deepEqual(await badJson.json(), { error: "Invalid JSON request body." });
+
+    const errRes = await fetch(`${started.baseUrl}/api/action`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_BRIDGE_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ action: "explode" }),
+    });
+    assert.equal(errRes.status, 502);
+    const errBody = await errRes.json();
+    assert.equal(errBody.error, "Action blocked");
+    assert.ok(!errBody.error.includes("internalFrame"));
+
+    const hugeTimeoutRes = await fetch(`${started.baseUrl}/api/action`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TEST_BRIDGE_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ action: "pingTab", data: { timeout: 9_999_999_999 } }),
+    });
+    assert.equal(hugeTimeoutRes.status, 200);
+    assert.deepEqual(await hugeTimeoutRes.json(), { success: true, data: { ok: true } });
+  } finally {
+    ws.close();
+    await srv.close();
+  }
+});
