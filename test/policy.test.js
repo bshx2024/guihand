@@ -246,5 +246,22 @@ test("extension manifest uses optional web host permissions and guards remote ac
   const bg = fs.readFileSync(path.join(root, "background.js"), "utf8");
   assert.equal((bg.match(/await handleRemoteAction\(action, mergedData\)/g) || []).length, 2);
   assert.doesNotMatch(bg, /await handleBackgroundAction\(action, mergedData\)/);
-  assert.doesNotMatch(bg, /'reload_extension',\s*\n?\s*\]\);/);
+  assert.doesNotMatch(bg, /reload_extension/);
+});
+
+test("buildCodexToml strips quotes, backslashes, and newlines to prevent TOML injection", () => {
+  const { buildCodexToml } = require("../app/gateway/agent-sync");
+  const toml = buildCodexToml({
+    provider: "custom",
+    providerName: 'Evil"\n[injected]\nkey="1',
+    model: 'gpt-4\r\nenv_key = "LEAK"',
+    openaiBaseUrl: 'https://example.com/v1\\"\nfoo = "bar"',
+  });
+  assert.doesNotMatch(toml, /^\[injected\]/m);
+  assert.doesNotMatch(toml, /^env_key\s*=\s*"LEAK"/m);
+  assert.doesNotMatch(toml, /^foo\s*=/m);
+  assert.match(toml, /^model = "[^"\r\n\\]+"$/m);
+  assert.match(toml, /^name = "[^"\r\n\\]+"$/m);
+  assert.match(toml, /^base_url = "[^"\r\n\\]+"$/m);
+  assert.equal(toml.trim().split("\n").length, 9);
 });

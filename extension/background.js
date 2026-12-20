@@ -1305,15 +1305,6 @@ async function handleBackgroundAction(action, data = {}) {
     return results && results[0] ? results[0].result : null;
   }
 
-  // 6.15 重载扩展自身 (读取磁盘最新 manifest 与代码)
-  if (action === 'reload_extension') {
-    console.log('[GuiHand Background] 收到重载指令，正在执行 chrome.runtime.reload()...');
-    setTimeout(() => {
-      chrome.runtime.reload();
-    }, 100);
-    return { success: true, message: 'Extension reloading triggered' };
-  }
-
   throw new Error(`[Background] 未知操作指令: ${action}`);
 }
 

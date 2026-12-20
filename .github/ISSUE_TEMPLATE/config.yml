@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability (Private) / 私密报告安全漏洞
+    url: https://github.com/bshx2024/guihand/security/advisories/new
+    about: Please do NOT disclose security vulnerabilities in public issues. Submit a private GitHub Security Advisory instead.

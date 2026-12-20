@@ -1,0 +1,8 @@
+# Default repository owner for code review and security-sensitive files
+* @bshx2024
+/.github/ @bshx2024
+/SECURITY.md @bshx2024
+/app/gateway/ @bshx2024
+/app/headless/ @bshx2024
+/app/native/ @bshx2024
+/extension/ @bshx2024

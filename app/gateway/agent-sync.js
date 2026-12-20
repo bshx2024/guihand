@@ -72,13 +72,21 @@ function sanitizeProviderTomlKey(providerId) {
   return cleaned || "apivale";
 }
 
+function sanitizeTomlBasicString(value, fallback = "") {
+  const cleaned = String(value ?? fallback)
+    .replace(/[\r\n\0-\x1f\x7f]/g, "")
+    .replace(/[\\"]/g, "")
+    .trim();
+  return cleaned || fallback;
+}
+
 function buildCodexToml(config) {
   const pKey = sanitizeProviderTomlKey(config.provider);
-  const pName = String(config.providerName || "Apivale").replace(/"/g, "");
-  const model = String(config.model || "deepseek-v4.1-flash").replace(/"/g, "");
-  const baseUrl = String(config.openaiBaseUrl || "https://apivale.com/v1").replace(
-    /"/g,
-    "",
+  const pName = sanitizeTomlBasicString(config.providerName, "Apivale");
+  const model = sanitizeTomlBasicString(config.model, "deepseek-v4.1-flash");
+  const baseUrl = sanitizeTomlBasicString(
+    config.openaiBaseUrl,
+    "https://apivale.com/v1",
   );
   return [
     "# Managed by GuiHand AI Gateway (original backed up automatically)",

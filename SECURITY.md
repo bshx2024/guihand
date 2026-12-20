@@ -53,8 +53,17 @@ GuiHand gives coding agents native desktop and Chrome automation capabilities on
 
 ---
 
+## Privacy, Telemetry & Network Disclosure / 隐私与网络外联声明
+
+- **Zero Telemetry / 零遥测**：GuiHand does not collect analytics, usage telemetry, crash reports, or background pings.
+- **No Unsolicited Outbound Traffic / 无静默外联**：Desktop (`desktop_*`) and Chrome (`browser_*`) tools operate strictly locally. Outbound HTTPS requests are made **only** when the user explicitly configures an AI gateway API key (or local Ollama endpoint) and invokes `llm_status(refreshModels=true)` / `llm_chat` or clicks model test/refresh in the Orca sidebar.
+- **Local State & Windows ACLs / 本地状态目录权限**：On POSIX systems, state and fallback files inside `~/.guihand/` are created with `0700`/`0600` permissions. On Windows, secrets are encrypted via Windows Credential Manager (DPAPI), while `~/.guihand/` files (such as `audit.log` and agent config backups) rely on the user profile directory's NTFS ACL — do **not** set `GUIHAND_STATE_DIR` to a world-readable or shared folder.
+
+---
+
 ## Hardening Recommendations for Users / 用户加固建议
 
 - Restrict allowed websites and desktop applications in `~/.guihand/policy.json` when running autonomous workflows.
 - Click **Revoke (撤销)** in the GuiHand Chrome sidepanel when browser automation is not actively needed.
 - Periodically review `~/.guihand/audit.log` to audit agent tool invocations.
+- Keep `~/.guihand/` (or any custom `GUIHAND_STATE_DIR`) inside a private user-only directory, especially if you use one-click agent config sync (which stores a local backup of prior `~/.codex/`, `~/.claude/`, and `~/.config/opencode/` config files).
