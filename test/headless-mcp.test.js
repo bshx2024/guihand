@@ -288,7 +288,39 @@ test("desktop_controls filters, normalizes coordinates, strips sensitive labels 
   });
   const empty = JSON.parse(emptyRes.result.content[0].text);
   assert.equal(empty.total, 0);
+  assert.match(empty.hint, /desktop_windows/);
   assert.match(empty.hint, /desktop_screenshot/);
+});
+
+test("desktop_controls retries once after 350ms when initial snapshot is empty", async () => {
+  let calls = 0;
+  const delays = [];
+  const desk = fakeDesktop({
+    snapshot: () => {
+      calls++;
+      return calls === 1 ? { window: WIN_HASH, controls: [] } : sampleControls();
+    },
+  });
+  const server = createMcpServer({
+    driver: desk.driver,
+    screen: desk.screen,
+    access: desk.access,
+    platform: "win32",
+    delay: async (ms) => {
+      delays.push(ms);
+    },
+  });
+
+  const res = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "desktop_controls", arguments: {} },
+  });
+  const payload = JSON.parse(res.result.content[0].text);
+  assert.equal(calls, 2);
+  assert.deepEqual(delays, [350]);
+  assert.ok(payload.total > 0);
 });
 
 test("desktop_click_control invokes buttons natively without moving pointer and refuses second click on failure", async () => {
@@ -544,6 +576,19 @@ test("desktop_act surfaces takeover and validation failures as MCP tool errors",
   });
   assert.equal(badAction.result.isError, true);
   assert.match(badAction.result.content[0].text, /Unsupported action/);
+
+  const badStep = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "desktop_act",
+      arguments: { steps: [true, false] },
+    },
+  });
+  assert.equal(badStep.result.isError, true);
+  assert.match(badStep.result.content[0].text, /got boolean at steps\[0\]/);
+  assert.match(badStep.result.content[0].text, /"action":"paste"/);
 });
 
 test("read-only mode keeps desktop_controls and blocks mutating tools", async () => {

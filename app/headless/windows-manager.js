@@ -539,7 +539,12 @@ function createWindowsManager({
     // If the matched app currently has a modal/owned dialog open, focus that dialog first.
     const target = candidates.find((w) => w.isDialog) || candidates[0];
     if (!target) {
-      return { ok: false, found: false, query: q };
+      return {
+        ok: false,
+        found: false,
+        query: q,
+        hint: "No visible window matched (may be starting, in tray, or cloaked on another desktop). Retry briefly or use action='launch' / list with query.",
+      };
     }
     const focusRes = await runWinHelper(
       {

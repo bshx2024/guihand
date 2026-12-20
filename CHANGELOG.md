@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-20
+
 ### Added
+- Fresh-observation `snapshotId` returned by `desktop_controls` (and post-action control payloads) with optional stale-snapshot rejection in `desktop_click_control`.
+- Per-session action budget and rolling 60s rate limit guard (`limits.maxActions` / `limits.maxActionsPerMinute` in `policy.json`, with `GUIHAND_MAX_ACTIONS` and `GUIHAND_MAX_ACTIONS_PER_MINUTE` env overrides).
+- Session correlation ID (`session`) stamped on every local audit log entry.
+- Actionable fallback hint when `desktop_windows(action='focus')` matches no visible window.
 - Community health documentation (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`) and structured GitHub Issue forms (`bug_report.yml`, `feature_request.yml`).
 - PR dependency review (`actions/dependency-review-action`) and GitHub Release SLSA build provenance attestations (`actions/attest-build-provenance`).
 

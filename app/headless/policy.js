@@ -11,6 +11,10 @@
 //   "desktop": {
 //     "allowApps": [],                 // non-empty => desktop_act must lock window= to one of these
 //     "blockApps": []                  // refused for focus/launch/open/window
+//   },
+//   "limits": {
+//     "maxActions": 0,                 // 0 = unlimited; >0 caps mutating tool calls per session
+//     "maxActionsPerMinute": 60        // 0 = unlimited; >0 caps mutating tool calls per rolling 60s
 //   }
 // }
 const fs = require("node:fs");
@@ -41,11 +45,21 @@ const DANGEROUS_CHORDS = new Set([
 const DANGEROUS_APPS_RE =
   /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh)$/i;
 
+const DEFAULT_MAX_ACTIONS_PER_MINUTE = 60;
+
+function nonNegInt(value, fallback = 0) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.trunc(n);
+}
+
 function defaultPolicy() {
   return {
     confirm: "sensitive",
     browser: { allowDomains: [], blockDomains: [], confirmDomains: [] },
     desktop: { allowApps: [], blockApps: [] },
+    limits: { maxActions: 0, maxActionsPerMinute: DEFAULT_MAX_ACTIONS_PER_MINUTE },
     source: "default",
   };
 }
@@ -63,6 +77,7 @@ function normalizePolicy(raw, source = "inline") {
   if (!raw || typeof raw !== "object") return base;
   const browser = raw.browser && typeof raw.browser === "object" ? raw.browser : {};
   const desktop = raw.desktop && typeof raw.desktop === "object" ? raw.desktop : {};
+  const limits = raw.limits && typeof raw.limits === "object" ? raw.limits : {};
   return {
     confirm: raw.confirm === "off" ? "off" : "sensitive",
     browser: {
@@ -73,6 +88,10 @@ function normalizePolicy(raw, source = "inline") {
     desktop: {
       allowApps: strList(desktop.allowApps),
       blockApps: strList(desktop.blockApps),
+    },
+    limits: {
+      maxActions: nonNegInt(limits.maxActions, 0),
+      maxActionsPerMinute: nonNegInt(limits.maxActionsPerMinute, DEFAULT_MAX_ACTIONS_PER_MINUTE),
     },
     source,
   };
@@ -95,6 +114,15 @@ function loadPolicy({ stateDir, env = process.env } = {}) {
     }
   }
   if (env.GUIHAND_CONFIRM === "off") policy.confirm = "off";
+  if (env.GUIHAND_MAX_ACTIONS !== undefined && env.GUIHAND_MAX_ACTIONS !== "") {
+    policy.limits.maxActions = nonNegInt(env.GUIHAND_MAX_ACTIONS, policy.limits.maxActions);
+  }
+  if (env.GUIHAND_MAX_ACTIONS_PER_MINUTE !== undefined && env.GUIHAND_MAX_ACTIONS_PER_MINUTE !== "") {
+    policy.limits.maxActionsPerMinute = nonNegInt(
+      env.GUIHAND_MAX_ACTIONS_PER_MINUTE,
+      policy.limits.maxActionsPerMinute,
+    );
+  }
   return policy;
 }
 
@@ -250,6 +278,56 @@ function createConfirmations({ ttlMs = 5 * 60_000, now = () => Date.now() } = {}
   };
 }
 
+// Per-session action budget & rolling-window rate guard against runaway loops.
+function createActionBudget(
+  limits = {},
+  { windowMs = 60_000, now = () => Date.now() } = {},
+) {
+  const maxActions = nonNegInt(limits.maxActions, 0);
+  const maxActionsPerMinute = nonNegInt(limits.maxActionsPerMinute, 0);
+  let total = 0;
+  const recent = [];
+  const prune = (t) => {
+    const cutoff = t - windowMs;
+    while (recent.length && recent[0] <= cutoff) recent.shift();
+  };
+  return {
+    enabled: maxActions > 0 || maxActionsPerMinute > 0,
+    check() {
+      const t = now();
+      prune(t);
+      if (maxActions > 0 && total >= maxActions) {
+        return {
+          allowed: false,
+          reason: `Session action budget reached (${total}/${maxActions}). Increase limits.maxActions in ~/.guihand/policy.json or restart the session.`,
+        };
+      }
+      if (maxActionsPerMinute > 0 && recent.length >= maxActionsPerMinute) {
+        return {
+          allowed: false,
+          reason: `Action rate limit reached (${recent.length}/${maxActionsPerMinute} per minute). Pause before retrying or adjust limits.maxActionsPerMinute in ~/.guihand/policy.json.`,
+        };
+      }
+      return { allowed: true };
+    },
+    consume() {
+      const t = now();
+      prune(t);
+      total++;
+      recent.push(t);
+    },
+    stats() {
+      prune(now());
+      return {
+        used: total,
+        recentPerMinute: recent.length,
+        maxActions,
+        maxActionsPerMinute,
+      };
+    },
+  };
+}
+
 module.exports = {
   defaultPolicy,
   normalizePolicy,
@@ -263,6 +341,8 @@ module.exports = {
   controlRisk,
   appLaunchRisk,
   createConfirmations,
+  createActionBudget,
+  DEFAULT_MAX_ACTIONS_PER_MINUTE,
   SENSITIVE_FIELD_RE,
   HIGH_RISK_WORDS_RE,
 };

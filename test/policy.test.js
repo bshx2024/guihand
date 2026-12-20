@@ -17,6 +17,7 @@ const {
   browserStepRisks,
   desktopStepRisks,
   createConfirmations,
+  createActionBudget,
 } = require("../app/headless/policy");
 const { redactArgs, createAuditLog, resolveAuditPath } = require("../app/headless/audit");
 const { createMcpServer } = require("../app/headless/mcp");
@@ -264,4 +265,149 @@ test("buildCodexToml strips quotes, backslashes, and newlines to prevent TOML in
   assert.match(toml, /^name = "[^"\r\n\\]+"$/m);
   assert.match(toml, /^base_url = "[^"\r\n\\]+"$/m);
   assert.equal(toml.trim().split("\n").length, 9);
+});
+
+test("createActionBudget enforces total cap and rolling 60s window", () => {
+  let clock = 1_000;
+  const budget = createActionBudget(
+    { maxActions: 4, maxActionsPerMinute: 2 },
+    { now: () => clock },
+  );
+  assert.equal(budget.check().allowed, true);
+  budget.consume();
+  clock += 1_000;
+  budget.consume();
+  const rateBlocked = budget.check();
+  assert.equal(rateBlocked.allowed, false);
+  assert.match(rateBlocked.reason, /rate limit/i);
+
+  // Advance past the 60s rolling window; total cap still applies.
+  clock += 60_000;
+  assert.equal(budget.check().allowed, true);
+  budget.consume();
+  budget.consume();
+  const totalBlocked = budget.check();
+  assert.equal(totalBlocked.allowed, false);
+  assert.match(totalBlocked.reason, /budget reached/i);
+  assert.deepEqual(budget.stats(), {
+    used: 4,
+    recentPerMinute: 2,
+    maxActions: 4,
+    maxActionsPerMinute: 2,
+  });
+});
+
+test("loadPolicy reads limits and env overrides", () => {
+  const dir = tmpDir();
+  fs.writeFileSync(
+    path.join(dir, "policy.json"),
+    JSON.stringify({ limits: { maxActions: 12, maxActionsPerMinute: 5 } }),
+  );
+  assert.deepEqual(loadPolicy({ stateDir: dir, env: {} }).limits, {
+    maxActions: 12,
+    maxActionsPerMinute: 5,
+  });
+  assert.deepEqual(
+    loadPolicy({
+      stateDir: dir,
+      env: { GUIHAND_MAX_ACTIONS: "3", GUIHAND_MAX_ACTIONS_PER_MINUTE: "0" },
+    }).limits,
+    { maxActions: 3, maxActionsPerMinute: 0 },
+  );
+});
+
+test("MCP server enforces action budget and stamps consistent session id in audit log", async () => {
+  const records = [];
+  const calls = [];
+  const srv = server({
+    policy: { limits: { maxActions: 1, maxActionsPerMinute: 0 } },
+    tabs: [{ id: 1, url: "https://example.com", active: true }],
+    calls,
+    records,
+  });
+  const first = await call(srv, "browser_act", {
+    steps: [{ action: "click", selector: "#ok" }],
+  });
+  assert.equal(first.isError, undefined);
+
+  const second = await call(srv, "browser_act", {
+    steps: [{ action: "click", selector: "#ok" }],
+  });
+  assert.equal(second.isError, true);
+  assert.match(text(second), /budget reached/i);
+
+  // Read-only calls still succeed after mutating budget is exhausted.
+  const read = await call(srv, "browser_read", { mode: "tabs" });
+  assert.equal(read.isError, undefined);
+
+  assert.equal(records.length, 3);
+  assert.ok(/^[0-9a-f]{8}$/.test(records[0].session));
+  assert.equal(records[0].session, records[1].session);
+  assert.equal(records[0].session, records[2].session);
+  assert.equal(records[0].decision, "allowed");
+  assert.equal(records[1].decision, "blocked");
+  assert.equal(records[2].decision, "allowed");
+});
+
+test("desktop_controls returns snapshotId and desktop_click_control rejects stale snapshotId", async () => {
+  let pressed = 0;
+  let buttonName = "Save";
+  const srv = createMcpServer({
+    platform: "win32",
+    audit: { enabled: false, record() {} },
+    screen: {
+      bounds: async () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+      cursor: async () => ({ x: 10, y: 10 }),
+    },
+    driver: { typing: () => false },
+    access: {
+      run: async (op) => {
+        if (op === "snapshot") {
+          return {
+            window: "12345",
+            controls: [
+              {
+                id: "1".repeat(64),
+                role: "button",
+                name: buttonName,
+                x: 100,
+                y: 100,
+                width: 80,
+                height: 30,
+              },
+            ],
+            texts: [],
+          };
+        }
+        if (op === "press") {
+          pressed++;
+          return true;
+        }
+        return false;
+      },
+      close() {},
+    },
+  });
+
+  const snap1 = JSON.parse(text(await call(srv, "desktop_controls", {})));
+  assert.ok(/^[0-9a-f]{12}$/.test(snap1.snapshotId));
+
+  const stale = await call(srv, "desktop_click_control", {
+    index: 1,
+    snapshotId: "000000000000",
+  });
+  assert.equal(stale.isError, true);
+  assert.match(text(stale), /Stale snapshotId/i);
+  assert.equal(pressed, 0);
+
+  const ok = await call(srv, "desktop_click_control", {
+    index: 1,
+    snapshotId: snap1.snapshotId,
+  });
+  assert.equal(ok.isError, undefined);
+  assert.equal(pressed, 1);
+
+  buttonName = "Delete";
+  const snap2 = JSON.parse(text(await call(srv, "desktop_controls", {})));
+  assert.notEqual(snap2.snapshotId, snap1.snapshotId);
 });
