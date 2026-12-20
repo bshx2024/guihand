@@ -1,10 +1,16 @@
 # GuiHand — Native GUI Hands & AI Gateway for Coding Agents
 
-**[guihand.com](https://guihand.com)** · Powered by **[Apivale](https://apivale.com)** · **[中文使用指南 (Chinese Guide)](./README.zh-CN.md)**
+[![CI](https://github.com/bshx2024/guihand/actions/workflows/ci.yml/badge.svg)](https://github.com/bshx2024/guihand/actions/workflows/ci.yml)
+[![Security](https://github.com/bshx2024/guihand/actions/workflows/security.yml/badge.svg)](https://github.com/bshx2024/guihand/actions/workflows/security.yml)
+[![npm version](https://img.shields.io/npm/v/guihand.svg)](https://www.npmjs.com/package/guihand)
+[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+**[guihand.com](https://guihand.com)** · Powered by **[Apivale](https://apivale.com)** · **[中文使用指南 (Chinese Guide)](./README.zh-CN.md)** · **[Security Policy](./SECURITY.md)** · **[Changelog](./CHANGELOG.md)**
 
 **GuiHand** gives CLI & IDE coding agents (Orca, T3 Code, Claude Code, Codex, OpenCode, Antigravity, Cursor) silky-smooth, token-efficient **native GUI hands** across Desktop OS applications and your logged-in Chrome browser — plus a one-click multi-protocol **AI Model Gateway**:
 
-1. **AI Model Gateway (`AI 模型网关` sidebar panel + status bar + launch hook)** — Pre-configured with **[Apivale](https://apivale.com)** (unified OpenAI `/v1` + native Claude Code Anthropic `/v1/messages` cross-protocol gateway), while also supporting DeepSeek, OpenRouter, local Ollama, and any custom OpenAI/Anthropic-compatible endpoint.
+1. **AI Model Gateway (`AI Model Gateway` sidebar panel + status bar + launch hook)** — Pre-configured with **[Apivale](https://apivale.com)** (unified OpenAI `/v1` + native Claude Code Anthropic `/v1/messages` cross-protocol gateway), while also supporting DeepSeek, OpenRouter, local Ollama, and any custom OpenAI/Anthropic-compatible endpoint.
 2. **Native Desktop Automation (`desktop_*`)** — Multi-monitor UI Automation (UIA) control tree, dialog prompt extraction, cropped screen capture, and verified native input driver with human-takeover protection.
 3. **Chrome DOM Automation (`browser_*`)** — Bundled Chrome extension ([`extension/`](./extension)) + zero-dependency `3010` WebSocket bridge with isolated background tabs (`active: false`) and automatic port detection/reuse.
 
@@ -80,7 +86,7 @@ args = ["-y", "guihand"]
    npm install -g guihand
    guihand --install-native-host
    ```
-   - Then click ↻ **Reload** on GuiHand in `chrome://extensions/`; the badge shows **已连接(原生)**.
+   - Then click ↻ **Reload** on GuiHand in `chrome://extensions/`; the badge shows **Connected (Native)**.
    - Chrome itself launches the host and only the pinned extension ID `kepfjbkcdcgilloopieldieookkpmaon` may connect. The host talks to MCP servers over a per-user Named Pipe / Unix socket with mutual HMAC authentication — **no TCP port, no token**, nothing for other programs to squat on or impersonate.
    - Uninstall with `guihand --uninstall-native-host`. Re-run the install command after moving or upgrading GuiHand (avoid installing from the transient `npx` cache).
 
@@ -96,13 +102,13 @@ args = ["-y", "guihand"]
      # From a local git clone
      node bin/guihand.js --pair-token
      ```
-   - Open the GuiHand Chrome sidepanel, paste the printed token line into the input box, and click **🔑 配对**.
+   - Open the GuiHand Chrome sidepanel, paste the printed token line into the input box, and click **🔑 Pair**.
    - Only clients holding this token can drive your browser. Web pages are always refused (Origin/Host checks), and the bridge never exposes your LLM API keys. Treat the token like a password.
 5. Check the sidepanel badge:
-   - **已连接(原生)** (green): Native Messaging channel is up (recommended).
-   - **已配对(待机)** (green): Paired and ready — GuiHand auto-starts the local bridge on `127.0.0.1:3010` on the first `browser_*` call.
-   - **已连接** (green): Extension is actively connected to the running local bridge.
-   - **连接中** / **未配对** / **令牌无效**: Extension is reconnecting, missing step 4, or using an outdated token.
+   - **Connected (Native)** (green): Native Messaging channel is up (recommended).
+   - **Paired (Standby)** (blue): Paired and ready — GuiHand auto-starts the local bridge on `127.0.0.1:3010` on the first `browser_*` call.
+   - **Connected** (green): Extension is actively connected to the running local bridge.
+   - **Connecting** / **Unpaired** / **Invalid Token**: Extension is reconnecting, missing step 4, or using an outdated token.
 6. **Verify in your coding agent** by sending:
    > `List my open Chrome tabs` (or `Run browser_status`)
 
@@ -110,13 +116,13 @@ args = ["-y", "guihand"]
 
 ### Step 3: 1-Click Third-Party AI Models in Orca (Optional)
 
-1. Click the **⚡ lightning icon (`AI 模型网关`)** on Orca's right sidebar (or click the bottom status bar indicator).
-2. Keep the default recommended provider **`⭐ Apivale 聚合网关 (推荐)`** (or switch to DeepSeek, OpenRouter, Ollama, or Custom Base URL):
-   - Click **获取 Apivale 密钥** (`https://apivale.com/keys`) to copy your `sk-...` key;
-   - Click **余额与充值** (`https://apivale.com/wallet`) anytime to check quota or top up.
-3. Paste your `sk-...` key, pick a model (top pinned defaults: `deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen3.8-max`), and click **一键激活并验证连接**.
+1. Click the **⚡ lightning icon (`AI Model Gateway`)** on Orca's right sidebar (or click the bottom status bar indicator).
+2. Keep the default recommended provider **`⭐ Apivale Gateway (Recommended)`** (or switch to DeepSeek, OpenRouter, Ollama, or Custom Endpoint):
+   - Click **Get Apivale Key** (`https://apivale.com/keys`) to copy your `sk-...` key;
+   - Click **Balance & Top Up** (`https://apivale.com/wallet`) anytime to check quota or top up.
+3. Paste your `sk-...` key, pick a model (top pinned defaults: `deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen3.8-max`), and click **Activate & Verify Connection**.
 4. **One key powers both agent surfaces automatically** (the Chrome extension never touches your API key):
-   - **Orca Terminal & Main Chat Agents (`Codex` / `Claude Code` / `OpenCode`)**: `agent.launch.before` automatically injects `OPENAI_BASE_URL=https://apivale.com/v1` and `ANTHROPIC_BASE_URL=https://apivale.com` (no trailing `/v1`, preventing `/v1/v1/messages` 404s) into local terminal launches. Click **同步为 Orca 默认引擎** to write local default configs with automatic backup and 1-click **恢复原默认配置**.
+   - **Orca Terminal & Main Chat Agents (`Codex` / `Claude Code` / `OpenCode`)**: `agent.launch.before` automatically injects `OPENAI_BASE_URL=https://apivale.com/v1` and `ANTHROPIC_BASE_URL=https://apivale.com` (no trailing `/v1`, preventing `/v1/v1/messages` 404s) into local terminal launches. Click **Sync as Orca Default Engine** to write local default configs with automatic backup and 1-click **Restore Previous Config**.
    - **Any Agent / Bot via MCP (`llm_chat` & `llm_status`)**: Call third-party models (including multimodal desktop screenshot analysis via `includeScreenshot: true`) from inside Antigravity, Bots, or any MCP client.
 
 ---
@@ -172,11 +178,11 @@ Try asking your connected coding agent:
 
 ## Troubleshooting
 
-- **`浏览器插件未连接` / `Browser bridge unreachable`**:
+- **`Browser bridge unreachable` / extension not connected**:
   1. Confirm the extension is loaded from [`extension/`](./extension) in `chrome://extensions/` and enabled.
   2. Click the reload icon on the extension card in `chrome://extensions/` if Chrome just woke from sleep.
   3. Ensure `127.0.0.1:3010` is not blocked by a firewall or occupied by an unrelated process.
-  4. If the badge shows **未配对** / **令牌无效**, re-run `npx -y guihand --pair-token` and paste the token again. Optionally set `GUIHAND_EXTENSION_IDS=<extension id>` to additionally allow your own extension build (only the official pinned ID is accepted by default).
+  4. If the badge shows **Unpaired** / **Invalid Token**, re-run `npx -y guihand --pair-token` and paste the token again. Optionally set `GUIHAND_EXTENSION_IDS=<extension id>` to additionally allow your own extension build (only the official pinned ID is accepted by default).
   5. Choose the transport with `GUIHAND_TRANSPORT=auto|native|ws` (default `auto`: Native Messaging first, token WebSocket fallback).
 - **API key storage**: LLM API keys are stored in the OS keychain. Plaintext keys in legacy `~/.guihand/gateway.json` are migrated and scrubbed automatically on first read; without a keychain (e.g. headless Linux) GuiHand falls back to `~/.guihand/.secrets.json` (0600).
 - **`Cannot find module 'koffi'`**: Run `npm install` in the repository root with Node.js `>= 22.0.0`.
@@ -187,8 +193,22 @@ Try asking your connected coding agent:
 ## Validation & Testing
 
 ```sh
-node --test test/headless-mcp.test.js
+npm test
+```
+
+For Orca plugin validation (requires Orca CLI):
+
+```sh
 orca plugin validate . --json
 orca plugin check . --json
 orca plugin test . --json
 ```
+
+---
+
+## Contributing, Security & License
+
+- **Security**: See [SECURITY.md](./SECURITY.md) for our threat model and private vulnerability reporting process.
+- **Contributing**: See [CONTRIBUTING.md](./CONTRIBUTING.md) and our [Code of Conduct](./CODE_OF_CONDUCT.md).
+- **Changelog**: See [CHANGELOG.md](./CHANGELOG.md) and [GitHub Releases](https://github.com/bshx2024/guihand/releases).
+- **License**: Released under the [MIT License](./LICENSE).

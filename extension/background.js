@@ -861,7 +861,14 @@ async function handleBackgroundAction(action, data = {}) {
     const { url = 'about:blank' } = data;
     const newTab = await chrome.tabs.create({ url, active: false });
     registerTabWatchdog(newTab.id);
-    console.log(`[GuiHand Background] 静默创建后台隔离标签页 #${newTab.id} (URL: ${url})`);
+    let safeUrl = 'about:blank';
+    try {
+      const parsed = new URL(String(url));
+      safeUrl = parsed.origin !== 'null' ? `${parsed.origin}${parsed.pathname}` : String(url).split(/[?#]/)[0];
+    } catch {
+      safeUrl = String(url || '').split(/[?#]/)[0];
+    }
+    console.log(`[GuiHand Background] 静默创建后台隔离标签页 #${newTab.id} (URL: ${safeUrl})`);
     return { success: true, tabId: newTab.id };
   }
 

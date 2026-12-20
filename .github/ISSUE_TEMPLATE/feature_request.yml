@@ -1,0 +1,39 @@
+name: Feature Request
+description: Suggest a new feature or improvement for GuiHand
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this feature solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, MCP tool schema, or UX you would like to see.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component area
+      options:
+        - Desktop Automation (desktop_*)
+        - Chrome Extension & Bridge (browser_*)
+        - AI Model Gateway (llm_* / Orca Panel)
+        - Security / Policy / Audit
+        - Documentation / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional workarounds or alternative designs you have thought about.
