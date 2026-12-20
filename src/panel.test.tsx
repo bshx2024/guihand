@@ -79,25 +79,38 @@ test('panel defaults to Apivale, opens /keys and /wallet links, and activates ke
   const view = await mount(panel, { host })
   assert.equal(view.errors.length, 0)
   assert.equal(view.warnings.length, 0)
-  // Base URL input is hidden when Apivale preset is selected.
-  assert.equal(view.find({ label: 'OpenAI 兼容 Base URL' }), null)
 
-  await view.press({ type: 'Button', text: /获取 Apivale 密钥/ })
-  await view.press({ type: 'Button', text: /余额与充值/ })
+  // Switch to English if host locale defaulted to Chinese (e.g. zh-CN machines).
+  if (view.find({ type: 'Button', text: /^EN$/ })) {
+    await view.press({ type: 'Button', text: /^EN$/ })
+    await view.settled()
+  }
+
+  // Base URL input is hidden when Apivale preset is selected.
+  assert.equal(view.find({ label: 'OpenAI-compatible Base URL' }), null)
+
+  await view.press({ type: 'Button', text: /Get Apivale Key/ })
+  await view.press({ type: 'Button', text: /Balance & Top Up/ })
   assert.deepEqual(host.callsOf('shell.openExternal'), [
     { url: 'https://apivale.com/keys' },
     { url: 'https://apivale.com/wallet' }
   ])
 
-  await view.type({ label: 'API 密钥 (API Key)' }, 'sk-apivale-test-1234567890')
-  await view.press({ text: /一键激活并验证连接/ })
+  await view.type({ label: 'API Key' }, 'sk-apivale-test-1234567890')
+  await view.press({ text: /Activate & Verify Connection/ })
   await view.settled()
 
   assert.equal(
     view.find({ type: 'Badge' })?.text,
-    '已激活 · Apivale',
+    'Active · Apivale',
     JSON.stringify({ calls: host.calls, summary: view.summary() })
   )
+
+  // Toggle language to Chinese and verify badge updates immediately.
+  await view.press({ type: 'Button', text: /^中文$/ })
+  await view.settled()
+  assert.equal(view.find({ type: 'Badge' })?.text, '已激活 · Apivale')
+
   assert.equal(view.refusals.length, 0)
   await view.unmount()
 })

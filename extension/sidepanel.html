@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <title>GuiHand Bridge</title>
@@ -13,9 +13,12 @@
         <span class="logo-icon">🖐️</span>
         <span class="logo-text">Gui<span class="highlight">Hand</span></span>
       </div>
-      <div id="connection-badge" class="badge badge-disconnected" title="点击立即重新检测并重连本地 Bridge (127.0.0.1:3010)" style="padding: 4px 10px; cursor: pointer;">
-        <span class="dot"></span>
-        <span class="badge-text">检测中</span>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <button id="btn-lang-toggle" type="button" title="Switch language (EN / 中文)" style="background: hsla(217, 32%, 20%, 0.7); border: 1px solid hsla(217, 32%, 30%, 0.7); color: var(--text-main); font-size: 0.68rem; padding: 3px 7px; border-radius: 999px; cursor: pointer; line-height: 1.2;">中文</button>
+        <div id="connection-badge" class="badge badge-disconnected" data-i18n-title="badgeTitle" title="Click to re-check and reconnect local bridge (127.0.0.1:3010)" style="padding: 4px 10px; cursor: pointer;">
+          <span class="dot"></span>
+          <span class="badge-text" data-i18n="checking">Checking</span>
+        </div>
       </div>
     </header>
 
@@ -23,12 +26,12 @@
       <!-- Bridge Status & Pairing Card -->
       <section class="card" style="padding: 14px;">
         <div class="card-header" style="margin-bottom: 10px;">
-          <h2 style="font-size: 0.88rem;">🔗 本地 Bridge 状态与配对</h2>
-          <span class="subtitle">仅持有配对令牌的本地客户端可操控浏览器</span>
+          <h2 style="font-size: 0.88rem;" data-i18n="cardBridgeTitle">🔗 Local Bridge Status &amp; Pairing</h2>
+          <span class="subtitle" data-i18n="cardBridgeSubtitle">Only local clients with the pairing token can control Chrome</span>
         </div>
 
         <div style="font-size: 0.76rem; color: var(--text-muted); margin-bottom: 10px;">
-          状态：<span id="bridge-status-detail" style="color: var(--text-main);">检测中...</span>
+          <span data-i18n="statusLabel">Status: </span><span id="bridge-status-detail" style="color: var(--text-main);" data-i18n="checkingDetail">Checking...</span>
         </div>
 
         <div style="display: flex; gap: 6px;">
@@ -36,95 +39,96 @@
             type="password"
             id="bridge-token-input"
             autocomplete="off"
-            placeholder="粘贴 npx guihand --pair-token 输出的令牌"
-            title="本地 Bridge 配对令牌"
+            placeholder="Paste token from npx guihand --pair-token"
+            data-i18n-title="tokenInputTitle"
+            title="Local bridge pairing token"
             style="flex: 1; min-width: 0; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.75rem; padding: 6px 9px; border-radius: 6px;"
           >
-          <button id="btn-save-bridge-token" class="btn btn-primary btn-sm" style="flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" title="保存配对令牌并重连">🔑 配对</button>
+          <button id="btn-save-bridge-token" class="btn btn-primary btn-sm" style="flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" data-i18n="pairBtn" data-i18n-title="pairBtnTitle" title="Save pairing token and reconnect">🔑 Pair</button>
         </div>
 
         <div id="pairing-feedback" style="display: none; margin-top: 8px; font-size: 0.73rem; line-height: 1.4;"></div>
 
         <div id="web-access-row" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-muted);">
-          <span style="flex: 1;">网页访问权限：<span id="web-access-status">检测中...</span></span>
-          <button id="btn-web-access" class="btn btn-primary btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" title="允许 GuiHand 读取和操作 http/https 网页 (可随时撤销)">授予网页访问权限</button>
-          <button id="btn-web-revoke" class="btn btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.72rem; padding: 5px 10px;" title="撤销后 Agent 将无法读取或操作网页">撤销</button>
+          <span style="flex: 1;"><span data-i18n="webAccessLabel">Web access: </span><span id="web-access-status" data-i18n="checkingDetail">Checking...</span></span>
+          <button id="btn-web-access" class="btn btn-primary btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" data-i18n="grantBtn" data-i18n-title="grantBtnTitle" title="Allow GuiHand to read and interact with http/https pages (revocable anytime)">Grant web access</button>
+          <button id="btn-web-revoke" class="btn btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.72rem; padding: 5px 10px;" data-i18n="revokeBtn" data-i18n-title="revokeBtnTitle" title="After revoking, agents cannot read or operate web pages">Revoke</button>
         </div>
       </section>
 
       <!-- Step-by-Step Pairing & Usage Guide Card -->
       <section class="card" style="padding: 14px;">
         <div class="card-header" style="margin-bottom: 10px;">
-          <h2 style="font-size: 0.86rem;">📖 配对与使用步骤</h2>
-          <span class="subtitle">点击任意指令右侧「复制」即可直接使用</span>
+          <h2 style="font-size: 0.86rem;" data-i18n="guideTitle">📖 Setup &amp; Quick Start</h2>
+          <span class="subtitle" data-i18n="guideSubtitle">Click "Copy" on any command to use it</span>
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.74rem; line-height: 1.55; color: var(--text-normal);">
           <!-- Recommended: native host -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;">⭐ 推荐：安装原生通道（免配对、更安全，一次即可）</div>
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">本地克隆的源码根目录（或全局安装后用 guihand --install-native-host）：</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="nativeHeading">⭐ Recommended: Native Messaging host (no token, one-time)</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;" data-i18n="nativeSub">From the cloned repo root (or run guihand --install-native-host if installed globally):</div>
             <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
               <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --install-native-host</code>
-              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --install-native-host" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --install-native-host" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
-            <div style="color: var(--text-normal); margin-top: 4px;">
-              然后在 <code>chrome://extensions</code> 点 GuiHand 的 ↻ 重新加载，右上角显示 <strong style="color: #34d399;">已连接(原生)</strong> 即成功，可跳过下方第 1–2 步。
+            <div style="color: var(--text-normal); margin-top: 4px;" data-i18n="nativeNote">
+              Then click ↻ Reload on GuiHand in chrome://extensions. Once the badge shows Connected (Native), you can skip Steps 1–2 below.
             </div>
           </div>
 
           <!-- Step 1 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;">第 1 步（备选）：在终端获取本机配对令牌（三选一）</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="step1Heading">Step 1 (Fallback): Get your local pairing token</div>
 
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">Windows PowerShell：</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">Windows PowerShell:</div>
             <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
               <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx.cmd -y guihand --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="npx.cmd -y guihand --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              <button type="button" class="btn-copy" data-copy="npx.cmd -y guihand --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
 
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">macOS / Linux / Windows CMD：</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">macOS / Linux / Windows CMD:</div>
             <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
               <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="npx -y guihand --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              <button type="button" class="btn-copy" data-copy="npx -y guihand --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
 
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">本地克隆的源码根目录：</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;" data-i18n="step1LocalLabel">From the cloned repo root:</div>
             <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
               <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --pair-token" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
           </div>
 
           <!-- Step 2 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 3px;">第 2 步（备选）：粘贴令牌完成配对（仅首次需要）</div>
-            <div style="color: var(--text-normal);">
-              复制终端输出的最后一行令牌字符串，粘贴到上方输入框并点击 <strong>🔑 配对</strong>。右上角显示 <strong style="color: #34d399;">已配对(待机)</strong> 或 <strong style="color: #34d399;">已连接</strong> 即成功。
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 3px;" data-i18n="step2Heading">Step 2 (Fallback): Paste token to pair (one-time)</div>
+            <div style="color: var(--text-normal);" data-i18n="step2Note">
+              Copy the printed token line, paste it into the input box above, and click 🔑 Pair. A green "Paired (Standby)" or "Connected" badge means you are ready.
             </div>
           </div>
 
           <!-- Step 3 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;">第 3 步：在 AI 客户端发送指令验证</div>
-            <div style="color: var(--text-muted); font-size: 0.71rem; margin-bottom: 5px;">
-              回到已接入 GuiHand MCP 的 Orca / Claude Code / Cursor / Codex 对话框，直接发送（扩展侧无需填写大模型 API Key）：
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;" data-i18n="step3Heading">Step 3: Try a prompt in your AI client</div>
+            <div style="color: var(--text-muted); font-size: 0.71rem; margin-bottom: 5px;" data-i18n="step3Sub">
+              In Orca / Claude Code / Cursor / Codex connected to GuiHand MCP (no LLM API key needed here):
             </div>
 
             <div style="display: flex; flex-direction: column; gap: 5px;">
               <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">列出我当前打开的 Chrome 标签页</span>
-                <button type="button" class="btn-copy" data-copy="列出我当前打开的 Chrome 标签页" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt1">List my open Chrome tabs</span>
+                <button type="button" class="btn-copy" data-copy="List my open Chrome tabs" data-i18n-copy="samplePrompt1" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
 
               <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">读取当前 Chrome 标签页的正文内容并总结</span>
-                <button type="button" class="btn-copy" data-copy="读取当前 Chrome 标签页的正文内容并总结" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt2">Read the active Chrome tab content and summarize it</span>
+                <button type="button" class="btn-copy" data-copy="Read the active Chrome tab content and summarize it" data-i18n-copy="samplePrompt2" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
 
               <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);">在后台新开标签页打开 https://example.com 并提取页面元素</span>
-                <button type="button" class="btn-copy" data-copy="在后台新开标签页打开 https://example.com 并提取页面元素" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">复制</button>
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt3">Open https://example.com in a background tab and extract page elements</span>
+                <button type="button" class="btn-copy" data-copy="Open https://example.com in a background tab and extract page elements" data-i18n-copy="samplePrompt3" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
             </div>
           </div>

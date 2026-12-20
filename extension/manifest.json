@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "GuiHand",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
   "version": "0.1.2",
-  "description": "GuiHand Chrome DOM automation bridge for AI coding agents (isolated background tabs).",
+  "description": "__MSG_extDescription__",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwiRFXuoE4ZPhvR2FdJuNTP6tB5cXsMCKWQ9GfE5bQQpzhEGRTgNMKuNz+QV6YTwdcbsZxxHladgsn68oKNGqVrOfnWiBBrIcH3+4/vatEcm4s+RzZr7Jg8sOfVhteVgs7BNkhpw6TdSC4gF6Az7sPOZQggZqg/TvwGBuRu5rMc9DmWcnvzdRp5frVWSA9W7Go/mUk08z9uejb+/TdhxNo7DGJy4rnjfGUIHiDQ16BEoyDBuHJwUagvJXDEdD1JiNrPcjGUM8bZfP/PZTOK2QizopeEwVCApmnlkMhimFtq9X2C3myPT4gUWcm/CYKnM5Mf1JpfHKVXWTHjikDJvCUQIDAQAB",
   "permissions": [
     "activeTab",
@@ -22,7 +23,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Open GuiHand Sidepanel"
+    "default_title": "__MSG_actionTitle__"
   },
   "side_panel": {
     "default_path": "sidepanel.html"

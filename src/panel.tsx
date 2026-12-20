@@ -1,4 +1,5 @@
 // Zero-build Orca native sidebar panel for Apivale (default) & third-party LLM gateways.
+// Default language: English (auto-switching to Chinese for zh* locales), with a header toggle.
 import {
   atom,
   Badge,
@@ -22,12 +23,140 @@ import {
 } from 'orca'
 import type { GatewayViewState, ProviderId } from './protocol.ts'
 
-const APIVALE_MODEL_LABELS: Record<string, string> = {
-  'deepseek-v4.1-flash': '⭐ deepseek-v4.1-flash (推荐)',
-  'glm-5.3-flash': '⭐ glm-5.3-flash (推荐)',
-  'qwen3.8-max': '⭐ qwen3.8-max (推荐)'
+type Lang = 'en' | 'zh'
+
+function detectDefaultLang(): Lang {
+  try {
+    const raw =
+      typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+        ? navigator.language
+        : ''
+    return /^zh/i.test(raw) ? 'zh' : 'en'
+  } catch {
+    return 'en'
+  }
 }
 
+const PROVIDER_LABELS: Record<Lang, Partial<Record<ProviderId, string>>> = {
+  en: {
+    apivale: '⭐ Apivale Gateway (Recommended)',
+    deepseek: 'DeepSeek Official',
+    openrouter: 'OpenRouter',
+    ollama: 'Local Ollama (No API Key)',
+    custom: 'Custom Endpoint (Base URL)'
+  },
+  zh: {
+    apivale: '⭐ Apivale 聚合网关 (推荐)',
+    deepseek: 'DeepSeek 官方',
+    openrouter: 'OpenRouter',
+    ollama: '本地 Ollama (免密钥)',
+    custom: '自定义接口 (Custom URL)'
+  }
+}
+
+const I18N = {
+  en: {
+    langToggle: '中文',
+    loading: 'Loading AI Model Gateway settings...',
+    heading: 'AI Model Gateway',
+    badgePending: 'Setup needed',
+    badgeQuota: 'Low balance',
+    badgeActive: (name: string) => `Active · ${name}`,
+    recommendedTag: (model: string) => `⭐ ${model} (Recommended)`,
+    switchedModel: (model: string) => `Switched active model to ${model}`,
+    quotaTitle: 'Insufficient balance',
+    quotaBody: (name: string) =>
+      `Your ${name} account balance is low. Top up to resume requests immediately.`,
+    topUpBtn: (name: string) => `Top up (${name})`,
+    card1Title: '1. Choose Provider',
+    card1DescApivale:
+      'Recommended unified gateway: one API key for both OpenAI and native Claude Code protocols.',
+    card1DescOther: 'Switch between mainstream providers or a custom compatible endpoint anytime.',
+    providerLabel: 'AI Provider',
+    getKeyBtn: (name: string, isApivale: boolean) =>
+      isApivale ? 'Get Apivale Key' : `Get ${name} Key`,
+    walletBtn: 'Balance & Top Up',
+    customOpenaiLabel: 'OpenAI-compatible Base URL',
+    customOpenaiPlaceholder: 'e.g. https://apivale.com/v1',
+    customAnthropicLabel: 'Anthropic native Base URL (optional, for Claude Code, no /v1)',
+    customAnthropicPlaceholder: 'e.g. https://apivale.com',
+    card2Title: '2. API Key & Model',
+    apiKeyLabel: 'API Key',
+    apiKeyPlaceholderSaved: (masked: string) => `Saved securely (${masked}), leave blank to keep`,
+    apiKeyPlaceholderEmpty: 'Paste sk-... API key',
+    modelLabel: 'Default Model',
+    activateBtn: 'Activate & Verify Connection',
+    verifyingBtn: 'Verifying connection...',
+    advancedTitle: 'Advanced: Custom Model ID / Refresh Models',
+    customModelLabel: 'Custom Model ID (overrides selection above when saved)',
+    customModelPlaceholder: (model: string) => `e.g. ${model}`,
+    refreshModelsBtn: 'Refresh /v1/models from gateway',
+    compatTitle: 'Protocol compatibility notice',
+    compatBody:
+      'This provider does not enable the native Anthropic protocol required by Claude Code. Switch to Apivale Gateway to drive Claude Code, Codex, OpenCode, and the Chrome extension with one key.',
+    card3Title: '3. Connect Orca Agents',
+    card3Desc:
+      'Configure once to power Orca chat, the cross-model MCP tool (llm_chat), and desktop/browser workflows.',
+    injectSwitch: 'Auto-inject on terminal launch (Codex / Claude / OpenCode)',
+    syncBtn: 'Sync as Orca Default Engine',
+    restoreBtn: 'Restore Previous Config',
+    syncHint: (name: string) =>
+      `Clicking "Sync as Orca Default Engine" backs up and updates local Codex, Claude Code, and OpenCode default configs. Any MCP client (including Antigravity and Bots) can also call ${name} models via llm_chat.`
+  },
+  zh: {
+    langToggle: 'EN',
+    loading: '正在加载 AI 模型网关配置...',
+    heading: 'AI 模型网关',
+    badgePending: '待激活',
+    badgeQuota: '额度不足',
+    badgeActive: (name: string) => `已激活 · ${name}`,
+    recommendedTag: (model: string) => `⭐ ${model} (推荐)`,
+    switchedModel: (model: string) => `已切换主力模型为 ${model}`,
+    quotaTitle: '账户额度不足',
+    quotaBody: (name: string) => `当前 ${name} 账户余额不足，充值后即可立即恢复调用。`,
+    topUpBtn: (name: string) => `前往充值 (${name})`,
+    card1Title: '1. 选择模型供应商',
+    card1DescApivale: '官方推荐聚合网关：单一密钥同时支持 OpenAI 与 Claude Code 原生协议。',
+    card1DescOther: '可随时切换主流第三方接口或自定义网关。',
+    providerLabel: 'AI 供应商',
+    getKeyBtn: (name: string, isApivale: boolean) =>
+      isApivale ? '获取 Apivale 密钥' : `获取 ${name} 密钥`,
+    walletBtn: '余额与充值',
+    customOpenaiLabel: 'OpenAI 兼容 Base URL',
+    customOpenaiPlaceholder: '例如 https://apivale.com/v1',
+    customAnthropicLabel: 'Anthropic 原生 Base URL（选填，驱动 Claude Code，勿带 /v1）',
+    customAnthropicPlaceholder: '例如 https://apivale.com',
+    card2Title: '2. 填入密钥与选择模型',
+    apiKeyLabel: 'API 密钥 (API Key)',
+    apiKeyPlaceholderSaved: (masked: string) => `已加密保存 (${masked})，留空保持不变`,
+    apiKeyPlaceholderEmpty: '粘贴 sk-... 密钥',
+    modelLabel: '默认主力模型',
+    activateBtn: '一键激活并验证连接',
+    verifyingBtn: '正在验证连接...',
+    advancedTitle: '高级：手动填写模型 ID / 刷新模型列表',
+    customModelLabel: '自定义模型 ID（保存时覆盖上方选择）',
+    customModelPlaceholder: (model: string) => `例如 ${model}`,
+    refreshModelsBtn: '从网关刷新 /v1/models 列表',
+    compatTitle: '跨协议兼容提示',
+    compatBody:
+      '当前供应商未开启 Anthropic 原生协议，无法直接驱动 Claude Code。切换至「Apivale 官方聚合网关」可用同一密钥跨协议驱动 Claude Code、Codex、OpenCode 与 Chrome 扩展。',
+    card3Title: '3. 接管 Orca 智能体',
+    card3Desc: '填一次密钥，同时打通 Orca 主对话、MCP 跨模型工具 (llm_chat) 与内置 Chrome 扩展。',
+    injectSwitch: '终端启动自动注入 (Codex / Claude / OpenCode)',
+    syncBtn: '同步为 Orca 默认引擎',
+    restoreBtn: '恢复原默认配置',
+    syncHint: (name: string) =>
+      `点击「同步为 Orca 默认引擎」会自动备份并写入本机 Codex、Claude Code 与 OpenCode 的「系统默认」配置；在任意会话（含 Antigravity 与 Bot）中也可直接通过 MCP 工具 llm_chat 调用 ${name} 模型。`
+  }
+} as const
+
+const APIVALE_RECOMMENDED_MODELS = new Set([
+  'deepseek-v4.1-flash',
+  'glm-5.3-flash',
+  'qwen3.8-max'
+])
+
+const panelLang = atom<Lang>('gateway_panel_lang', detectDefaultLang())
 const gatewayState = atom<GatewayViewState | null>(null)
 const apiKeyDraft = atom('gateway_api_key_draft', '')
 const customModelDraft = atom('gateway_custom_model_draft', '')
@@ -42,6 +171,11 @@ function syncDraftsFromState(next: GatewayViewState): void {
   set(gatewayState, next)
   set(customOpenaiDraft, next.customOpenaiBaseUrl || '')
   set(customAnthropicDraft, next.customAnthropicBaseUrl || '')
+}
+
+function handleToggleLang(): void {
+  const next: Lang = read(panelLang) === 'en' ? 'zh' : 'en'
+  set(panelLang, next)
 }
 
 async function handleProviderChange(value: string): Promise<void> {
@@ -71,6 +205,7 @@ async function handleProviderChange(value: string): Promise<void> {
 async function handleModelSelect(model: string): Promise<void> {
   const current = read(gatewayState)
   if (!current) return
+  const tr = I18N[read(panelLang)]
   set(busy, true)
   try {
     const res = await plugin.request('gateway.save', {
@@ -79,7 +214,7 @@ async function handleModelSelect(model: string): Promise<void> {
       verify: false
     })
     syncDraftsFromState(res.state)
-    set(feedback, { tone: 'success', text: `已切换主力模型为 ${model}` })
+    set(feedback, { tone: 'success', text: tr.switchedModel(model) })
   } catch (err) {
     set(feedback, {
       tone: 'danger',
@@ -223,6 +358,8 @@ export function setup(ctx: PanelContext): void {
 }
 
 export default function Panel() {
+  const lang = read(panelLang)
+  const tr = I18N[lang]
   const state = read(gatewayState)
   const isBusy = read(busy)
   const notice = read(feedback)
@@ -231,9 +368,9 @@ export default function Panel() {
     return (
       <Stack gap="md">
         <Row gap="sm" align="center">
-          <Spinner label="正在加载 AI 模型网关配置" />
+          <Spinner label={tr.loading} />
           <Text muted size="sm">
-            正在加载 AI 模型网关配置...
+            {tr.loading}
           </Text>
         </Row>
       </Stack>
@@ -249,34 +386,37 @@ export default function Panel() {
       ? 'warning'
       : 'success'
   const badgeText = !state.isConfigured
-    ? '待激活'
+    ? tr.badgePending
     : state.quotaExhausted
-      ? '额度不足'
-      : `已激活 · ${state.providerName}`
+      ? tr.badgeQuota
+      : tr.badgeActive(state.providerName)
 
   const providerOptions = state.providers.map((p) => ({
     value: p.id,
-    label: p.label
+    label: PROVIDER_LABELS[lang][p.id] || p.label || p.name
   }))
 
   const modelOptions = state.availableModels.map((m) => ({
     value: m,
-    label: isApivale && APIVALE_MODEL_LABELS[m] ? APIVALE_MODEL_LABELS[m] : m
+    label: isApivale && APIVALE_RECOMMENDED_MODELS.has(m) ? tr.recommendedTag(m) : m
   }))
 
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
-        <Heading level={2}>AI 模型网关</Heading>
-        <Badge tone={badgeTone}>{badgeText}</Badge>
+        <Heading level={2}>{tr.heading}</Heading>
+        <Row gap="xs" align="center">
+          <Button variant="ghost" size="xs" onPress={handleToggleLang}>
+            {tr.langToggle}
+          </Button>
+          <Badge tone={badgeTone}>{badgeText}</Badge>
+        </Row>
       </Row>
 
       {state.quotaExhausted && (
-        <Callout tone="warning" icon="warning" title="账户额度不足">
+        <Callout tone="warning" icon="warning" title={tr.quotaTitle}>
           <Stack gap="xs">
-            <Text size="xs">
-              当前 {state.providerName} 账户余额不足，充值后即可立即恢复调用。
-            </Text>
+            <Text size="xs">{tr.quotaBody(state.providerName)}</Text>
             {Boolean(state.walletUrl) && (
               <Button
                 size="xs"
@@ -284,7 +424,7 @@ export default function Panel() {
                 icon="open-external"
                 onPress={() => void shell.openExternal(state.walletUrl)}
               >
-                前往充值 ({state.providerName})
+                {tr.topUpBtn(state.providerName)}
               </Button>
             )}
           </Stack>
@@ -298,16 +438,12 @@ export default function Panel() {
       )}
 
       <Card
-        title="1. 选择模型供应商"
-        description={
-          isApivale
-            ? '官方推荐聚合网关：单一密钥同时支持 OpenAI 与 Claude Code 原生协议。'
-            : '可随时切换主流第三方接口或自定义网关。'
-        }
+        title={tr.card1Title}
+        description={isApivale ? tr.card1DescApivale : tr.card1DescOther}
       >
         <Stack gap="sm">
           <Select
-            label="AI 供应商"
+            label={tr.providerLabel}
             value={state.provider}
             options={providerOptions}
             disabled={isBusy}
@@ -324,7 +460,7 @@ export default function Panel() {
                   icon="open-external"
                   onPress={() => void shell.openExternal(state.keysUrl)}
                 >
-                  {isApivale ? '获取 Apivale 密钥' : `获取 ${state.providerName} 密钥`}
+                  {tr.getKeyBtn(state.providerName, isApivale)}
                 </Button>
               )}
               {Boolean(state.walletUrl) && (
@@ -334,7 +470,7 @@ export default function Panel() {
                   icon="open-external"
                   onPress={() => void shell.openExternal(state.walletUrl)}
                 >
-                  余额与充值
+                  {tr.walletBtn}
                 </Button>
               )}
             </Row>
@@ -343,15 +479,15 @@ export default function Panel() {
           {isCustom && (
             <Stack gap="sm">
               <Input
-                label="OpenAI 兼容 Base URL"
-                placeholder="例如 https://apivale.com/v1"
+                label={tr.customOpenaiLabel}
+                placeholder={tr.customOpenaiPlaceholder}
                 value={read(customOpenaiDraft)}
                 disabled={isBusy}
                 onChange={(v) => set(customOpenaiDraft, v)}
               />
               <Input
-                label="Anthropic 原生 Base URL（选填，驱动 Claude Code，勿带 /v1）"
-                placeholder="例如 https://apivale.com"
+                label={tr.customAnthropicLabel}
+                placeholder={tr.customAnthropicPlaceholder}
                 value={read(customAnthropicDraft)}
                 disabled={isBusy}
                 onChange={(v) => set(customAnthropicDraft, v)}
@@ -361,16 +497,16 @@ export default function Panel() {
         </Stack>
       </Card>
 
-      <Card title="2. 填入密钥与选择模型">
+      <Card title={tr.card2Title}>
         <Stack gap="sm">
           {state.requiresKey && (
             <Input
               type="password"
-              label="API 密钥 (API Key)"
+              label={tr.apiKeyLabel}
               placeholder={
                 state.hasApiKey
-                  ? `已加密保存 (${state.maskedApiKey})，留空保持不变`
-                  : '粘贴 sk-... 密钥'
+                  ? tr.apiKeyPlaceholderSaved(state.maskedApiKey)
+                  : tr.apiKeyPlaceholderEmpty
               }
               value={read(apiKeyDraft)}
               disabled={isBusy}
@@ -380,7 +516,7 @@ export default function Panel() {
           )}
 
           <Select
-            label="默认主力模型"
+            label={tr.modelLabel}
             value={state.model}
             options={modelOptions}
             disabled={isBusy}
@@ -394,14 +530,14 @@ export default function Panel() {
             disabled={isBusy}
             onPress={handleSaveAndVerify}
           >
-            {isBusy ? '正在验证连接...' : '一键激活并验证连接'}
+            {isBusy ? tr.verifyingBtn : tr.activateBtn}
           </Button>
 
-          <Collapsible title="高级：手动填写模型 ID / 刷新模型列表">
+          <Collapsible title={tr.advancedTitle}>
             <Stack gap="xs">
               <Input
-                label="自定义模型 ID（保存时覆盖上方选择）"
-                placeholder={`例如 ${state.model}`}
+                label={tr.customModelLabel}
+                placeholder={tr.customModelPlaceholder(state.model)}
                 value={read(customModelDraft)}
                 disabled={isBusy}
                 onChange={(v) => set(customModelDraft, v)}
@@ -413,7 +549,7 @@ export default function Panel() {
                 disabled={isBusy}
                 onPress={handleRefreshModels}
               >
-                从网关刷新 /v1/models 列表
+                {tr.refreshModelsBtn}
               </Button>
             </Stack>
           </Collapsible>
@@ -421,21 +557,15 @@ export default function Panel() {
       </Card>
 
       {!state.supportsAnthropic && (
-        <Callout tone="neutral" icon="info" title="跨协议兼容提示">
-          <Text size="xs">
-            当前供应商未开启 Anthropic 原生协议，无法直接驱动 Claude Code。切换至「Apivale
-            官方聚合网关」可用同一密钥跨协议驱动 Claude Code、Codex、OpenCode 与 Chrome 扩展。
-          </Text>
+        <Callout tone="neutral" icon="info" title={tr.compatTitle}>
+          <Text size="xs">{tr.compatBody}</Text>
         </Callout>
       )}
 
-      <Card
-        title="3. 接管 Orca 智能体"
-        description="填一次密钥，同时打通 Orca 主对话、MCP 跨模型工具 (llm_chat) 与内置 Chrome 扩展。"
-      >
+      <Card title={tr.card3Title} description={tr.card3Desc}>
         <Stack gap="sm">
           <Switch
-            label="终端启动自动注入 (Codex / Claude / OpenCode)"
+            label={tr.injectSwitch}
             checked={state.injectOnLaunch}
             disabled={isBusy}
             onChange={handleToggleInject}
@@ -449,7 +579,7 @@ export default function Panel() {
               disabled={isBusy || !state.isConfigured}
               onPress={handleSyncAgents}
             >
-              同步为 Orca 默认引擎
+              {tr.syncBtn}
             </Button>
             {state.hasBackup && (
               <Button
@@ -459,15 +589,13 @@ export default function Panel() {
                 disabled={isBusy}
                 onPress={handleRestoreAgents}
               >
-                恢复原默认配置
+                {tr.restoreBtn}
               </Button>
             )}
           </Row>
 
           <Text muted size="xs">
-            点击「同步为 Orca 默认引擎」会自动备份并写入本机 Codex、Claude Code 与 OpenCode
-            的「系统默认」配置；在任意会话（含 Antigravity 与 Bot）中也可直接通过 MCP 工具
-            llm_chat 调用 {state.providerName} 模型。
+            {tr.syncHint(state.providerName)}
           </Text>
         </Stack>
       </Card>

@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "GuiHand",
+    "description": "扩展名称"
+  },
+  "extDescription": {
+    "message": "GuiHand Chrome DOM 自动化桥接扩展（后台隔离标签页，面向 AI 编程智能体）。",
+    "description": "扩展简介"
+  },
+  "actionTitle": {
+    "message": "打开 GuiHand 侧边栏",
+    "description": "工具栏图标提示"
+  }
+}

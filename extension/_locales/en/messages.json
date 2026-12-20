@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "GuiHand",
+    "description": "Extension name"
+  },
+  "extDescription": {
+    "message": "GuiHand Chrome DOM automation bridge for AI coding agents (isolated background tabs).",
+    "description": "Extension description"
+  },
+  "actionTitle": {
+    "message": "Open GuiHand Sidepanel",
+    "description": "Toolbar icon tooltip"
+  }
+}

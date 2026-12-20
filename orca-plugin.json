@@ -26,7 +26,7 @@
     "panels": [
       {
         "id": "ai-gateway",
-        "title": "AI 模型网关",
+        "title": "AI Model Gateway",
         "icon": "zap",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -35,16 +35,16 @@
     "commands": [
       {
         "id": "gateway.status",
-        "title": "GuiHand: 查看当前 AI 模型网关状态"
+        "title": "GuiHand: Show AI Model Gateway status"
       }
     ],
     "statusBarItems": [
       {
         "id": "ai-gateway-status",
-        "text": "Apivale: 待激活 (点右侧闪电配置)",
+        "text": "Apivale: Setup needed (click ⚡)",
         "icon": "zap",
         "tone": "warning",
-        "tooltip": "打开右侧边栏「AI 模型网关」配置 Apivale 或第三方大模型",
+        "tooltip": "Open the AI Model Gateway side panel to configure Apivale or a custom LLM",
         "command": "gateway.status"
       }
     ],
