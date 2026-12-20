@@ -84,7 +84,7 @@ jobs:
           retention-days: 7
 
   publish-npm:
-    name: Publish to npm (with Provenance)
+    name: Stage npm Package (with Provenance)
     needs: verify-and-build
     runs-on: ubuntu-latest
     permissions:
@@ -102,10 +102,10 @@ jobs:
           name: release-dist
           path: dist
 
-      - name: Verify checksums before publishing
+      - name: Verify checksums before staging
         run: (cd dist && sha256sum -c SHA256SUMS.txt)
 
-      - name: Publish verified tarball with SLSA provenance
+      - name: Stage verified tarball to npm (requires 2FA approval to go live)
         env:
           RELEASE_VERSION: ${{ needs.verify-and-build.outputs.version }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -114,13 +114,13 @@ jobs:
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
             chmod 600 "$HOME/.npmrc"
           fi
-          # Publishes the exact verified tarball. Uses NPM_TOKEN if configured,
-          # otherwise falls back to npm Trusted Publishing (OIDC via id-token: write).
+          # Uses npm Trusted Publishing (OIDC via id-token: write) with staged publishing:
+          # approve the staged release with 2FA on npmjs.com or via `npm stage approve <id>`.
           case "$RELEASE_VERSION" in
             *-*) DIST_TAG="next" ;;
             *)   DIST_TAG="latest" ;;
           esac
-          npm publish "dist/guihand-${RELEASE_VERSION}.tgz" --provenance --access public --tag "$DIST_TAG"
+          npm stage publish "dist/guihand-${RELEASE_VERSION}.tgz" --provenance --access public --tag "$DIST_TAG"
           rm -f "$HOME/.npmrc"
 
   github-release:
