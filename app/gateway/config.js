@@ -96,9 +96,27 @@ function gatewayConfigPath(stateDir = defaultStateDir()) {
   return path.join(stateDir, "gateway.json");
 }
 
+function isAllowedGatewayBaseUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "https:") return true;
+  if (parsed.protocol === "http:") {
+    const h = parsed.hostname.toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
+  }
+  return false;
+}
+
 function normalizeOpenaiBaseUrl(raw) {
   const trimmed = String(raw || "").trim().replace(/\/+$/, "");
-  return trimmed;
+  if (!trimmed) return "";
+  return isAllowedGatewayBaseUrl(trimmed) ? trimmed : "";
 }
 
 // Claude Code / Anthropic SDK appends `/v1/messages` automatically.
@@ -106,7 +124,8 @@ function normalizeOpenaiBaseUrl(raw) {
 function normalizeAnthropicBaseUrl(raw) {
   const trimmed = String(raw || "").trim().replace(/\/+$/, "");
   if (!trimmed) return "";
-  return trimmed.replace(/\/v1$/i, "");
+  const stripped = trimmed.replace(/\/v1$/i, "");
+  return isAllowedGatewayBaseUrl(stripped) ? stripped : "";
 }
 
 function maskApiKey(key) {
@@ -370,6 +389,7 @@ module.exports = {
   gatewayConfigPath,
   normalizeOpenaiBaseUrl,
   normalizeAnthropicBaseUrl,
+  isAllowedGatewayBaseUrl,
   maskApiKey,
   resolveGatewayConfig,
   loadStoredGatewayState,

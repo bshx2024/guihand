@@ -244,9 +244,367 @@ async function runGatewayChat(
   };
 }
 
+function buildMessages({ prompt, messages, system, imageDataUrl }) {
+  const out = [];
+  if (system && String(system).trim()) {
+    out.push({ role: "system", content: String(system).trim() });
+  }
+  if (Array.isArray(messages) && messages.length > 0) {
+    for (const m of messages) {
+      if (m && typeof m.role === "string" && m.content !== undefined) {
+        out.push({ role: m.role, content: m.content });
+      }
+    }
+    return out;
+  }
+  const textPrompt = String(prompt || "").trim();
+  if (!textPrompt) {
+    throw Error("prompt must be a non-empty string.");
+  }
+  if (imageDataUrl) {
+    out.push({
+      role: "user",
+      content: [
+        { type: "text", text: textPrompt },
+        { type: "image_url", image_url: { url: imageDataUrl } },
+      ],
+    });
+  } else {
+    out.push({ role: "user", content: textPrompt });
+  }
+  return out;
+}
+
+function validateGatewayReady(config, modelOverride) {
+  if (!config.openaiBaseUrl) {
+    throw Error("尚未配置有效的模型网关 Base URL，请在右侧边栏「AI 模型网关」中完成设置。");
+  }
+  if (config.requiresKey && !config.apiKey) {
+    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    throw Error(
+      `尚未配置 ${config.providerName} API 密钥。请在 Orca 右侧边栏打开「AI 模型网关」填入密钥（获取地址：${keysUrl}）。`,
+    );
+  }
+  const chosenModel = String(modelOverride || config.model || "").trim();
+  if (!chosenModel) {
+    throw Error("未指定模型名称 (model)。");
+  }
+  return chosenModel;
+}
+
+async function streamGatewayChat(
+  config,
+  {
+    prompt,
+    messages,
+    system,
+    model,
+    imageDataUrl,
+    temperature,
+    maxTokens,
+    onDelta,
+    onLine,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_LLM_TIMEOUT_MS,
+    signal,
+  } = {},
+) {
+  const chosenModel = validateGatewayReady(config, model);
+  const builtMessages = buildMessages({ prompt, messages, system, imageDataUrl });
+
+  const body = {
+    model: chosenModel,
+    messages: builtMessages,
+    stream: true,
+  };
+  if (typeof temperature === "number" && Number.isFinite(temperature)) {
+    body.temperature = temperature;
+  }
+  if (Number.isInteger(maxTokens) && maxTokens > 0) {
+    body.max_tokens = maxTokens;
+  }
+
+  const headers = {
+    ...buildAuthHeaders(config),
+    Accept: "text/event-stream, application/json",
+  };
+
+  let response;
+  try {
+    response = await fetchImpl(`${config.openaiBaseUrl}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: createGatewaySignal(signal, timeoutMs),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw Error(
+      `模型网关请求网络异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+    );
+  }
+
+  if (!response.ok) {
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    const errObj = payload?.error || {};
+    throw classifyGatewayFailure(
+      config,
+      response.status,
+      errObj.message || payload?.message || "",
+      errObj.code || errObj.type || "",
+    );
+  }
+
+  const contentType = String(
+    response.headers?.get?.("content-type") || "",
+  ).toLowerCase();
+
+  let fullText = "";
+  let lineBuffer = "";
+  let stoppedEarly = false;
+
+  const flushLines = async (forceFinal = false) => {
+    let nl;
+    while (!stoppedEarly && (nl = lineBuffer.indexOf("\n")) >= 0) {
+      const rawLine = lineBuffer.slice(0, nl).trim();
+      lineBuffer = lineBuffer.slice(nl + 1);
+      if (!rawLine) continue;
+      if (signal?.aborted) throw signal.reason || Error("Cancelled");
+      if (onLine) {
+        const cont = await onLine(rawLine);
+        if (cont === false) {
+          stoppedEarly = true;
+          return;
+        }
+      }
+    }
+    if (forceFinal && !stoppedEarly) {
+      const tail = lineBuffer.trim();
+      lineBuffer = "";
+      if (tail && onLine) {
+        if (signal?.aborted) throw signal.reason || Error("Cancelled");
+        const cont = await onLine(tail);
+        if (cont === false) stoppedEarly = true;
+      }
+    }
+  };
+
+  if (contentType.includes("application/json") || !response.body?.getReader) {
+    const payload = await response.json();
+    const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
+    const rawContent = choice?.message?.content;
+    const text = Array.isArray(rawContent)
+      ? rawContent
+          .map((part) => (typeof part?.text === "string" ? part.text : ""))
+          .join("")
+      : String(rawContent ?? "");
+    fullText = text;
+    lineBuffer = text;
+    if (text && onDelta) onDelta(text);
+    await flushLines(true);
+    return {
+      provider: config.provider,
+      model: payload?.model || chosenModel,
+      text: fullText,
+      stoppedEarly,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let sseBuffer = "";
+  let resolvedModel = chosenModel;
+
+  try {
+    for (;;) {
+      if (signal?.aborted) throw signal.reason || Error("Cancelled");
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = sseBuffer.indexOf("\n")) >= 0) {
+        const rawEventLine = sseBuffer.slice(0, sep).replace(/\r$/, "");
+        sseBuffer = sseBuffer.slice(sep + 1);
+        if (!rawEventLine.startsWith("data:")) continue;
+        const dataStr = rawEventLine.slice(5).trim();
+        if (!dataStr) continue;
+        if (dataStr === "[DONE]") {
+          await flushLines(true);
+          return {
+            provider: config.provider,
+            model: resolvedModel,
+            text: fullText,
+            stoppedEarly,
+          };
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+        if (typeof parsed?.model === "string" && parsed.model) {
+          resolvedModel = parsed.model;
+        }
+        const deltaRaw = parsed?.choices?.[0]?.delta?.content;
+        const delta = Array.isArray(deltaRaw)
+          ? deltaRaw
+              .map((p) => (typeof p?.text === "string" ? p.text : ""))
+              .join("")
+          : typeof deltaRaw === "string"
+            ? deltaRaw
+            : "";
+        if (!delta) continue;
+        fullText += delta;
+        lineBuffer += delta;
+        onDelta?.(delta);
+        await flushLines(false);
+        if (stoppedEarly) {
+          await reader.cancel().catch(() => {});
+          return {
+            provider: config.provider,
+            model: resolvedModel,
+            text: fullText,
+            stoppedEarly: true,
+          };
+        }
+      }
+    }
+    sseBuffer += decoder.decode();
+    await flushLines(true);
+  } finally {
+    reader.releaseLock?.();
+  }
+
+  return {
+    provider: config.provider,
+    model: resolvedModel,
+    text: fullText,
+    stoppedEarly,
+  };
+}
+
+async function transcribeGatewayAudio(
+  config,
+  {
+    audioBuffer,
+    mimeType = "audio/webm",
+    filename = "speech.webm",
+    language,
+    model,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 25_000,
+    signal,
+  } = {},
+) {
+  if (!config.openaiBaseUrl) {
+    throw Error("尚未配置有效的模型网关 Base URL。");
+  }
+  if (config.requiresKey && !config.apiKey) {
+    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    throw Error(
+      `尚未配置 ${config.providerName} API 密钥（获取地址：${keysUrl}）。`,
+    );
+  }
+  if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) {
+    throw Error("audioBuffer must be a non-empty Buffer.");
+  }
+
+  const resolvedFilename =
+    filename !== "speech.webm"
+      ? filename
+      : mimeType.includes("mp4") || mimeType.includes("m4a") || mimeType.includes("aac")
+        ? "speech.m4a"
+        : mimeType.includes("wav")
+          ? "speech.wav"
+          : mimeType.includes("ogg")
+            ? "speech.ogg"
+            : "speech.webm";
+  const sttModel =
+    String(model || process.env.GUIHAND_STT_MODEL || "whisper-1").trim();
+  const form = new FormData();
+  form.append("file", new Blob([audioBuffer], { type: mimeType }), resolvedFilename);
+  form.append("model", sttModel);
+  form.append("response_format", "json");
+  if (typeof language === "string" && language.trim()) {
+    form.append("language", language.trim().slice(0, 12));
+  }
+
+  const headers = { Accept: "application/json" };
+  if (config.apiKey) {
+    headers.Authorization = `Bearer ${config.apiKey}`;
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(
+      `${config.openaiBaseUrl}/audio/transcriptions`,
+      {
+        method: "POST",
+        headers,
+        body: form,
+        signal: createGatewaySignal(signal, timeoutMs),
+      },
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw Error(
+      `语音转写请求异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+    );
+  }
+
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const errObj = payload?.error || {};
+    const msg = String(errObj.message || payload?.message || "").trim();
+    if (
+      response.status === 404 ||
+      response.status === 405 ||
+      response.status === 501 ||
+      /audio|transcription|whisper|not supported|unknown endpoint/i.test(msg)
+    ) {
+      const altHint =
+        config.provider === "apivale"
+          ? "已自动切换浏览器语音或底部文字输入。"
+          : "已自动切换浏览器语音或底部文字输入（也可切换至支持 Whisper 的网关）。";
+      throw Object.assign(
+        Error(
+          `当前网关 (${config.providerName}) 暂未开启 /audio/transcriptions 语音转写端点，${altHint}`,
+        ),
+        { statusCode: response.status, unsupportedStt: true },
+      );
+    }
+    throw classifyGatewayFailure(
+      config,
+      response.status,
+      msg,
+      errObj.code || errObj.type || "",
+    );
+  }
+
+  return {
+    ok: true,
+    model: sttModel,
+    text: String(payload?.text || "").trim(),
+  };
+}
+
 module.exports = {
   DEFAULT_LLM_TIMEOUT_MS,
   classifyGatewayFailure,
   fetchGatewayModels,
   runGatewayChat,
+  streamGatewayChat,
+  transcribeGatewayAudio,
 };

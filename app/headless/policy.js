@@ -24,6 +24,8 @@ const crypto = require("node:crypto");
 const ALLOWED_URL_SCHEMES = new Set(["http:", "https:"]);
 const SENSITIVE_FIELD_RE =
   /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i;
+const PASSWORD_MANAGER_RE =
+  /1password|bitwarden|keepass|lastpass|dashlane|enpass|nordpass|roboform|keychain|credential|keeper|proton ?pass|authy|yubico|veracrypt|logonui|credentialuibroker/i;
 const HIGH_RISK_WORDS_RE =
   /\b(pay|payment|checkout|purchase|buy now|place order|transfer|withdraw|delete|remove account|destroy|wipe|format|uninstall|send|submit order|confirm order)\b|付款|支付|结算|购买|下单|转账|提现|删除|注销|清空|卸载|格式化|发送|确认订单/i;
 const DANGEROUS_CHORDS = new Set([
@@ -43,7 +45,15 @@ const DANGEROUS_CHORDS = new Set([
   "cmd+delete",
 ]);
 const DANGEROUS_APPS_RE =
-  /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh)$/i;
+  /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh|mshta|wscript|cscript|rundll32|regsvr32)$/i;
+
+function isSensitiveWindow(win) {
+  if (!win || typeof win !== "object") return false;
+  return (
+    PASSWORD_MANAGER_RE.test(String(win.process || "")) ||
+    SENSITIVE_FIELD_RE.test(String(win.title || ""))
+  );
+}
 
 const DEFAULT_MAX_ACTIONS_PER_MINUTE = 60;
 
@@ -57,6 +67,8 @@ function nonNegInt(value, fallback = 0) {
 function defaultPolicy() {
   return {
     confirm: "sensitive",
+    confirmMode: "sensitive",
+    strictTaint: false,
     browser: { allowDomains: [], blockDomains: [], confirmDomains: [] },
     desktop: { allowApps: [], blockApps: [] },
     limits: { maxActions: 0, maxActionsPerMinute: DEFAULT_MAX_ACTIONS_PER_MINUTE },
@@ -78,8 +90,11 @@ function normalizePolicy(raw, source = "inline") {
   const browser = raw.browser && typeof raw.browser === "object" ? raw.browser : {};
   const desktop = raw.desktop && typeof raw.desktop === "object" ? raw.desktop : {};
   const limits = raw.limits && typeof raw.limits === "object" ? raw.limits : {};
+  const confirmMode = raw.confirmMode === "strict" ? "strict" : "sensitive";
   return {
-    confirm: raw.confirm === "off" ? "off" : "sensitive",
+    confirm: confirmMode === "strict" ? "sensitive" : raw.confirm === "off" ? "off" : "sensitive",
+    confirmMode,
+    strictTaint: Boolean(raw.strictTaint === true || confirmMode === "strict"),
     browser: {
       allowDomains: strList(browser.allowDomains),
       blockDomains: strList(browser.blockDomains),
@@ -113,7 +128,15 @@ function loadPolicy({ stateDir, env = process.env } = {}) {
       }
     }
   }
-  if (env.GUIHAND_CONFIRM === "off") policy.confirm = "off";
+  if (env.GUIHAND_CONFIRM === "off" && policy.confirmMode !== "strict") policy.confirm = "off";
+  if (env.GUIHAND_CONFIRM_MODE === "strict") {
+    policy.confirmMode = "strict";
+    policy.confirm = "sensitive";
+    policy.strictTaint = true;
+  }
+  if (env.GUIHAND_STRICT_TAINT === "1" || env.GUIHAND_STRICT_TAINT === "true") {
+    policy.strictTaint = true;
+  }
   if (env.GUIHAND_MAX_ACTIONS !== undefined && env.GUIHAND_MAX_ACTIONS !== "") {
     policy.limits.maxActions = nonNegInt(env.GUIHAND_MAX_ACTIONS, policy.limits.maxActions);
   }
@@ -142,9 +165,13 @@ function parseUrl(url) {
 }
 
 // Returns { allowed, reason, confirm } for a URL the agent wants to open or act on.
-function checkUrl(policy, url) {
-  if (url === undefined || url === null || url === "" || url === "about:blank") {
+function checkUrl(policy, url, { allowEmpty = true } = {}) {
+  if (url === "about:blank") {
     return { allowed: true };
+  }
+  if (url === undefined || url === null || url === "") {
+    if (allowEmpty) return { allowed: true };
+    return { allowed: false, reason: "Tab URL is empty or unreadable; cannot verify against GuiHand policy." };
   }
   const parsed = parseUrl(url);
   if (!parsed) return { allowed: false, reason: `Invalid URL "${url}".` };
@@ -241,8 +268,15 @@ function controlRisk(name) {
     : null;
 }
 
+function isDangerousAppName(name) {
+  const s = String(name || "").trim();
+  if (!s) return false;
+  const stem = s.replace(/\.exe$/i, "");
+  return DANGEROUS_APPS_RE.test(s) || DANGEROUS_APPS_RE.test(stem);
+}
+
 function appLaunchRisk(query) {
-  return DANGEROUS_APPS_RE.test(String(query || "").trim())
+  return isDangerousAppName(query)
     ? `launching a shell/system tool "${query}"`
     : null;
 }
@@ -339,10 +373,14 @@ module.exports = {
   browserStepRisks,
   desktopStepRisks,
   controlRisk,
+  isDangerousAppName,
   appLaunchRisk,
   createConfirmations,
   createActionBudget,
   DEFAULT_MAX_ACTIONS_PER_MINUTE,
   SENSITIVE_FIELD_RE,
+  PASSWORD_MANAGER_RE,
+  DANGEROUS_APPS_RE,
   HIGH_RISK_WORDS_RE,
+  isSensitiveWindow,
 };

@@ -77,6 +77,7 @@ function quartz() {
     "double CGEventSourceSecondsSinceLastEventType(int, uint32_t)",
   );
   const held = lib.func("bool CGEventSourceButtonState(int, uint32_t)");
+  const keyHeld = lib.func("bool CGEventSourceKeyState(int, uint16_t)");
   const emit = (e) => {
     post(0, e);
     release(e);
@@ -84,6 +85,7 @@ function quartz() {
   return {
     typing: () => idle(1, 10) < 0.032,
     pressing: () => [0, 1, 2].some((button) => held(1, button)),
+    escapeHeld: () => keyHeld(1, 53),
     move: (p) => emit(mouse(null, 5, p, 0)),
     click(p, button, count) {
       const right = button === "right";
@@ -161,6 +163,7 @@ function windows() {
     typing: () => windowsTyping(held),
     pressing: () => [1, 2, 4].some((button) => held(button) < 0),
     enterHeld: () => held(13) < 0,
+    escapeHeld: () => held(27) < 0,
     // The number Windows gives the main display, or null if that's unclear.
     // Chromium numbers the screens it captures in the same order.
     primaryScreen() {
@@ -244,6 +247,12 @@ function windows() {
   };
 }
 const driver = mac ? quartz() : windows();
+const rawEscapeHeld = driver.escapeHeld;
+let syntheticEscapeUntil = 0;
+driver.escapeHeld = () => {
+  if (performance.now() < syntheticEscapeUntil) return false;
+  return Boolean(rawEscapeHeld?.());
+};
 driver.press = (value) => {
   const chord = normalizeShortcut(value).split("+");
   const modifiers = {
@@ -262,6 +271,8 @@ driver.press = (value) => {
     )
   )
     throw Error("Unsupported shortcut");
+  const hasEscape = chord.includes("escape");
+  if (hasEscape) syntheticEscapeUntil = performance.now() + 120;
   let mask = 0;
   const held = [];
   try {
@@ -275,6 +286,7 @@ driver.press = (value) => {
       mask &= ~(modifiers[k] || 0);
       driver.key(keys[k][mac ? 0 : 1], false, mask);
     }
+    if (hasEscape) syntheticEscapeUntil = performance.now() + 80;
   }
 };
 module.exports = driver;

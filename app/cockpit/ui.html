@@ -1,0 +1,1691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>GuiHand Voice Cockpit</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #131c31;
+      --card-border: #223152;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #172554 0%, var(--bg) 58%);
+      color: var(--text);
+      height: 100vh;
+      height: 100dvh;
+      padding-top: env(safe-area-inset-top, 0px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(56, 189, 248, 0.14);
+      background: rgba(11, 17, 32, 0.78);
+      backdrop-filter: blur(8px);
+    }
+    .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 0.92rem; }
+    .brand span.hi { color: var(--accent); }
+    .header-actions { display: flex; align-items: center; gap: 6px; }
+    .pill-btn {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid var(--card-border);
+      color: var(--text);
+      font-size: 0.7rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .pill-btn.active { border-color: var(--accent); color: var(--accent); }
+    .status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 14px;
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: rgba(19, 28, 49, 0.65);
+      border-bottom: 1px solid rgba(34, 49, 82, 0.6);
+    }
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 5px;
+      background: var(--ok);
+    }
+    .dot.warn { background: var(--warn); }
+    .dot.danger { background: var(--danger); }
+
+    .orb-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 14px 10px;
+      gap: 10px;
+    }
+    .orb-wrap {
+      position: relative;
+      width: 92px;
+      height: 92px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .orb-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px solid rgba(56, 189, 248, 0.35);
+      transform: scale(1);
+      transition: transform 0.08s ease-out, border-color 0.2s;
+      pointer-events: none;
+    }
+    .orb-btn {
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+      border: 2px solid rgba(56, 189, 248, 0.6);
+      background: radial-gradient(circle at 35% 30%, #0284c7, #0f172a 75%);
+      color: #fff;
+      font-size: 1.55rem;
+      cursor: pointer;
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.28);
+      transition: all 0.18s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .orb-btn.listening {
+      border-color: var(--ok);
+      background: radial-gradient(circle at 35% 30%, #059669, #0f172a 75%);
+      box-shadow: 0 0 28px rgba(52, 211, 153, 0.45);
+    }
+    .orb-btn.running {
+      border-color: var(--accent);
+      box-shadow: 0 0 30px rgba(56, 189, 248, 0.55);
+    }
+    .orb-btn.paused {
+      border-color: var(--warn);
+      box-shadow: 0 0 28px rgba(251, 191, 36, 0.45);
+    }
+    .orb-caption {
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-align: center;
+      min-height: 1.2em;
+      padding: 0 10px;
+    }
+    .controls-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .stop-btn {
+      background: rgba(127, 29, 29, 0.45);
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+      font-size: 0.73rem;
+      padding: 4px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .stop-btn:hover { background: rgba(185, 28, 28, 0.65); }
+
+    .confirm-card {
+      display: none;
+      margin: 0 12px 8px;
+      padding: 11px 12px;
+      background: rgba(69, 26, 3, 0.86);
+      border: 1.5px solid var(--warn);
+      border-radius: 10px;
+      font-size: 0.76rem;
+      line-height: 1.45;
+    }
+    .confirm-card.visible { display: block; }
+    .confirm-title { color: var(--warn); font-weight: 700; margin-bottom: 4px; }
+    .confirm-btns { display: flex; gap: 8px; margin-top: 8px; }
+    .btn-approve, .btn-decline {
+      flex: 1;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+    }
+    .btn-approve { background: var(--ok); color: #052e16; }
+    .btn-decline { background: rgba(248, 113, 113, 0.22); color: #fecaca; border: 1px solid var(--danger); }
+
+    .feed {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      user-select: text;
+    }
+    .feed-item {
+      padding: 8px 10px;
+      border-radius: 9px;
+      font-size: 0.77rem;
+      line-height: 1.45;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      word-break: break-word;
+    }
+    .feed-item.user {
+      align-self: flex-end;
+      background: rgba(2, 132, 199, 0.25);
+      border-color: rgba(56, 189, 248, 0.45);
+      max-width: 88%;
+    }
+    .feed-item.say { border-left: 3px solid var(--accent); }
+    .feed-item.aim {
+      border-left: 3px solid var(--warn);
+      font-size: 0.73rem;
+      color: #fde68a;
+      background: rgba(30, 41, 59, 0.65);
+    }
+    .feed-item.step {
+      font-size: 0.72rem;
+      color: var(--muted);
+      padding: 5px 9px;
+    }
+    .feed-item.done { border-left: 3px solid var(--ok); color: #a7f3d0; }
+    .feed-item.err { border-left: 3px solid var(--danger); color: #fecaca; }
+
+    .composer-wrap {
+      background: rgba(11, 17, 32, 0.94);
+      border-top: 1px solid var(--card-border);
+      display: flex;
+      flex-direction: column;
+    }
+    .autosend-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 12px;
+      font-size: 0.72rem;
+      background: rgba(2, 132, 199, 0.2);
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .autosend-bar.visible { display: flex; }
+    .mobile-toolbar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 12px 0;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+    body.is-mobile header { order: 1; }
+    body.is-mobile .status-bar { order: 2; }
+    body.is-mobile .confirm-card { order: 3; margin-top: 8px; }
+    body.is-mobile .orb-zone {
+      order: 4;
+      padding: 12px 14px 8px;
+    }
+    body.is-mobile .composer-wrap {
+      order: 5;
+      border-top: none;
+      border-bottom: 1px solid var(--card-border);
+      background: rgba(15, 23, 42, 0.96);
+      padding-top: 2px;
+    }
+    body.is-mobile .feed {
+      order: 6;
+      padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+    }
+    body.is-mobile .mobile-toolbar { display: flex; }
+    body.is-mobile #btn-phone { display: none !important; }
+    body:not(.lan-allowed) #btn-phone { display: none !important; }
+    body.is-mobile .stop-btn { padding: 7px 20px; font-size: 0.82rem; }
+    .composer {
+      display: flex;
+      gap: 6px;
+      padding: 9px 12px 11px;
+      align-items: flex-end;
+    }
+    .composer textarea {
+      flex: 1;
+      background: #0f172a;
+      border: 1px solid var(--card-border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.82rem;
+      font-family: inherit;
+      line-height: 1.4;
+      resize: none;
+      min-height: 38px;
+      max-height: 110px;
+      outline: none;
+    }
+    body.is-mobile .composer textarea {
+      min-height: 58px;
+      font-size: 0.95rem;
+    }
+    .composer textarea:focus { border-color: var(--accent); }
+    .composer button {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      min-height: 38px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    body.is-mobile .composer button {
+      min-height: 58px;
+      padding: 8px 18px;
+      font-size: 0.92rem;
+    }
+    .qr-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.84);
+      backdrop-filter: blur(5px);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .qr-modal.visible { display: flex; }
+    .qr-box {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 16px;
+      width: 100%;
+      max-width: 340px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      text-align: center;
+    }
+    .qr-svg-wrap {
+      width: 188px;
+      height: 188px;
+      background: #fff;
+      border-radius: 10px;
+      padding: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .qr-svg-wrap svg { width: 100%; height: 100%; }
+    .qr-url {
+      font-family: monospace;
+      font-size: 0.69rem;
+      color: var(--accent);
+      background: #0b1120;
+      padding: 5px 8px;
+      border-radius: 6px;
+      width: 100%;
+      word-break: break-all;
+      user-select: text;
+    }
+    .qr-note { font-size: 0.71rem; color: var(--muted); line-height: 1.4; }
+    .qr-actions { display: flex; gap: 8px; width: 100%; }
+    .qr-actions button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--card-border);
+      background: #1e293b;
+      color: var(--text);
+    }
+    .qr-actions button.danger {
+      background: rgba(127, 29, 29, 0.5);
+      border-color: var(--danger);
+      color: #fecaca;
+    }
+    .pill-btn.paired { border-color: var(--ok); color: var(--ok); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🖐️ Gui<span class="hi">Hand</span> <span id="lbl-cockpit">语音座舱</span></div>
+    <div class="header-actions">
+      <button id="btn-phone" class="pill-btn" type="button" title="Pair mobile phone as wireless voice remote">📱 手机</button>
+      <button id="btn-realtime" class="pill-btn" type="button" title="Toggle M2 Full-Duplex Realtime Voice">⚡ 全双工</button>
+      <button id="btn-tts" class="pill-btn active" type="button" title="Toggle voice reply">🔊 播报</button>
+      <button id="btn-lang" class="pill-btn" type="button">EN</button>
+    </div>
+  </header>
+
+  <div class="status-bar">
+    <div><span id="gw-dot" class="dot"></span><span id="gw-info">正在连接安全底座...</span></div>
+    <div id="state-badge">待命</div>
+  </div>
+
+  <section class="orb-zone">
+    <div class="orb-wrap">
+      <div id="orb-ring" class="orb-ring"></div>
+      <button id="btn-orb" class="orb-btn" type="button" title="点击开启免提监听与开口即停">🎙️</button>
+    </div>
+    <div id="orb-caption" class="orb-caption">点击麦克风开启「免提语音 + 开口即打断」</div>
+    <div class="controls-row">
+      <button id="btn-stop" class="stop-btn" type="button">⏹ 立即打断 (Esc)</button>
+    </div>
+  </section>
+
+  <section id="confirm-card" class="confirm-card">
+    <div id="confirm-title" class="confirm-title">⚠️ 高危操作安全确认（也可直接说“确认”或“取消”）</div>
+    <div id="confirm-msg"></div>
+    <div class="confirm-btns">
+      <button id="btn-approve" class="btn-approve" type="button">✓ 允许执行</button>
+      <button id="btn-decline" class="btn-decline" type="button">✕ 拒绝取消</button>
+    </div>
+  </section>
+
+  <main id="feed" class="feed"></main>
+
+  <div class="composer-wrap">
+    <div id="autosend-bar" class="autosend-bar">
+      <span id="autosend-text">⏳ 1.5s 后自动发送…（点击此处取消）</span>
+      <span>✕</span>
+    </div>
+    <div class="mobile-toolbar">
+      <span id="lbl-mobile-tip">🎙️ 点击输入框，用手机键盘语音说话</span>
+      <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+        <input id="chk-autosend" type="checkbox" />
+        <span id="lbl-autosend">说完 1.5s 自动发</span>
+      </label>
+    </div>
+    <form id="composer" class="composer">
+      <textarea id="txt-input" rows="1" autocomplete="off" placeholder="直接输入指令（免麦克风同样支持流式高亮）..."></textarea>
+      <button id="btn-send" type="submit">发送</button>
+    </form>
+  </div>
+
+  <div id="qr-modal" class="qr-modal">
+    <div class="qr-box">
+      <div style="font-weight:700;font-size:0.9rem;" id="qr-title">📱 手机扫码语音遥控</div>
+      <div id="qr-status" class="qr-note">使用手机输入法自带高精度语音输入遥控电脑</div>
+      <div id="qr-svg-wrap" class="qr-svg-wrap"></div>
+      <div id="qr-url" class="qr-url"></div>
+      <div class="qr-note" id="qr-sec-note">🔒 HTTPS 加密直连 · 首次扫码若浏览器提示自签名证书，点一次「高级 → 继续访问」即可解锁手机常驻免提麦克风！</div>
+      <div class="qr-actions">
+        <button id="btn-qr-refresh" type="button">↻ 刷新二维码</button>
+        <button id="btn-qr-revoke" type="button" class="danger">断开并关端口</button>
+        <button id="btn-qr-close" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vad.js"></script>
+  <script>
+    const TEXTS = {
+      zh: {
+        cockpit: '语音座舱',
+        phoneOff: '📱 手机',
+        phoneOn: '📱 已连手机',
+        rtOn: '⚡ 全双工(已连)',
+        rtOff: '⚡ 全双工',
+        ttsOn: '🔊 播报',
+        ttsOff: '🔇 静音',
+        langBtn: 'EN',
+        idle: '待命',
+        realtime_ready: '⚡ 全双工实时连线中',
+        running: '流式执行中',
+        soft_paused: '👂 检测到人声 · 软暂停',
+        awaiting_confirm: '⚠️ 等待安全确认',
+        orbHintOff: '点击麦克风开启「免提语音 + 开口即打断」',
+        orbHintMobile: '🎙️ 点击麦克风球开启「手机常驻免提 + 开口即打断」（或用下方语音键盘）',
+        orbHintListen: '正在聆听… 直接说话，或按住空格键说话（执行中开口即打断）',
+        orbHintRecording: '🎙️ 正在收音… 说完停顿片刻自动发送',
+        orbHintTranscribing: '⏳ 正在识别语音指令…',
+        stopBtn: '⏹ 立即打断 (Esc)',
+        confirmTitle: '⚠️ 高危操作安全确认（也可直接说“确认”或“取消”）',
+        approve: '✓ 允许执行',
+        decline: '✕ 拒绝取消',
+        placeholder: '直接输入指令（免麦克风同样支持流式高亮）...',
+        placeholderMobile: '点击此处 → 点手机键盘麦克风说话...',
+        mobileTip: '🎙️ 用手机输入法语音键盘说话（98%+ 高精度）',
+        autoSendLbl: '说完 1.5s 自动发',
+        send: '发送',
+        welcome: '已接入 GuiHand 安全底座（密码框自动涂黑 · 屏幕穿透瞄准框 · 物理 Esc×2 急停）。试试说或输入：“看看当前打开了哪些桌面窗口”。',
+        welcomeMobile: '📱 HTTPS 加密通道已连接！点击上方 🎙️ 麦克风球即可把手机当「常驻免提全双工无线麦」（也可点输入框用手机键盘听写，开口蹦字即打断）。',
+        gwMissing: '未配置网关密钥（请在 Orca 侧边栏配置 Apivale）',
+      },
+      en: {
+        cockpit: 'Voice Cockpit',
+        phoneOff: '📱 Phone',
+        phoneOn: '📱 Paired',
+        rtOn: '⚡ Full-Duplex',
+        rtOff: '⚡ Realtime',
+        ttsOn: '🔊 Voice',
+        ttsOff: '🔇 Mute',
+        langBtn: '中文',
+        idle: 'Idle',
+        realtime_ready: '⚡ Full-Duplex Live',
+        running: 'Streaming',
+        soft_paused: '👂 Voice detected · Soft-paused',
+        awaiting_confirm: '⚠️ Confirm Required',
+        orbHintOff: 'Click mic to enable Hands-Free Voice & Instant Barge-in',
+        orbHintMobile: '🎙️ Tap mic orb for Hands-Free Full-Duplex & Barge-in (or dictate below)',
+        orbHintListen: 'Listening… Speak or hold Space to talk (speaking mid-action interrupts)',
+        orbHintRecording: '🎙️ Recording… Pause briefly to send',
+        orbHintTranscribing: '⏳ Transcribing voice command…',
+        stopBtn: '⏹ Stop Now (Esc)',
+        confirmTitle: '⚠️ Security Confirmation (or say "Confirm" / "Cancel")',
+        approve: '✓ Allow',
+        decline: '✕ Decline',
+        placeholder: 'Type a command (streaming & screen aim work without mic)...',
+        placeholderMobile: 'Tap here → use your phone keyboard mic to dictate...',
+        mobileTip: '🎙️ Use your phone keyboard voice dictation',
+        autoSendLbl: 'Auto-send after 1.5s',
+        send: 'Send',
+        welcome: 'Connected to GuiHand Safety Engine (SecureFieldMask · Click-through Aim Overlay · Esc×2 Latch). Try: "List my open desktop windows".',
+        welcomeMobile: '📱 HTTPS Secure Remote Paired! Tap the 🎙️ orb above for hands-free wireless mic & instant barge-in (or dictate in the box below).',
+        gwMissing: 'Gateway key not configured (set up Apivale in Orca sidebar)',
+      },
+    };
+
+    let lang = /^zh/i.test(navigator.language || '') ? 'zh' : 'en';
+    let ttsEnabled = true;
+    let csrfToken = '';
+    let ws = null;
+    let assistantStatus = 'idle';
+    let activeConfirmId = null;
+
+    // Two-stage WebAudio VAD state
+    let micEnabled = false;
+    let audioCtx = null;
+    let analyser = null;
+    let micStream = null;
+    let vadTimer = null;
+    let speechStartAt = 0;
+    let lastVoiceAt = 0;
+    let softPauseSent = false;
+    let recordingUtterance = false;
+    let discardCapture = false;
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let browserInterimText = '';
+    let browserFinalText = '';
+    let browserRecognizer = null;
+    let browserSrBroken = false;
+    let gatewaySttSupported = true;
+    let sttNoticeShown = false;
+    let realtimeConnected = false;
+    let realtimeConnecting = false;
+    let rtProcessor = null;
+    let captureMode = 'none';
+    let vadTracker = null;
+    let rtPlayCtx = null;
+    let rtNextPlayTime = 0;
+    let rtActiveSources = [];
+    let rtTranscriptEl = null;
+    let clientRole = 'desktop';
+    let mobilePaired = false;
+    let mobileIp = '';
+    let qrExpireTimer = null;
+    let imeComposing = false;
+    let autoSendTimer = null;
+    let autoSendDeadline = 0;
+
+    const $ = (id) => document.getElementById(id);
+    const t = (k) => TEXTS[lang][k] || TEXTS.en[k] || k;
+
+    function applyLang() {
+      const isMob = clientRole === 'mobile';
+      $('lbl-cockpit').textContent = t('cockpit');
+      $('btn-phone').textContent = mobilePaired ? t('phoneOn') : t('phoneOff');
+      $('btn-phone').classList.toggle('paired', mobilePaired);
+      $('btn-realtime').textContent = realtimeConnected ? t('rtOn') : t('rtOff');
+      $('btn-realtime').classList.toggle('active', realtimeConnected);
+      $('btn-tts').textContent = ttsEnabled ? t('ttsOn') : t('ttsOff');
+      $('btn-lang').textContent = t('langBtn');
+      $('btn-stop').textContent = t('stopBtn');
+      $('confirm-title').textContent = t('confirmTitle');
+      $('btn-approve').textContent = t('approve');
+      $('btn-decline').textContent = t('decline');
+      $('txt-input').placeholder = isMob ? t('placeholderMobile') : t('placeholder');
+      $('lbl-mobile-tip').textContent = t('mobileTip');
+      $('lbl-autosend').textContent = t('autoSendLbl');
+      $('btn-send').textContent = t('send');
+      $('state-badge').textContent = t(assistantStatus);
+      if (isMob && !micEnabled && !recordingUtterance) {
+        $('orb-caption').textContent = t('orbHintMobile');
+      } else if (!recordingUtterance) {
+        $('orb-caption').textContent = micEnabled ? t('orbHintListen') : t('orbHintOff');
+      }
+    }
+
+    function appendFeed(cls, text) {
+      const div = document.createElement('div');
+      div.className = 'feed-item ' + cls;
+      div.textContent = text;
+      const feed = $('feed');
+      feed.appendChild(div);
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    // Smooth queued TTS engine (fixes Chromium/Win32 cancel+speak stutter & dropped onend stalls)
+    let ttsQueue = [];
+    let ttsSpeaking = false;
+    let ttsCooldownTimer = null;
+    let ttsWatchdogTimer = null;
+    let cachedVoices = [];
+
+    function refreshVoices() {
+      try {
+        if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+          cachedVoices = window.speechSynthesis.getVoices() || [];
+        }
+      } catch {}
+    }
+    if (window.speechSynthesis) {
+      refreshVoices();
+      try {
+        window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
+      } catch {}
+    }
+
+    function pickBestVoice(targetLang) {
+      if (!cachedVoices.length) refreshVoices();
+      if (!cachedVoices.length) return null;
+      const isZh = targetLang === 'zh';
+      const preferred = isZh
+        ? [/xiaoxiao/i, /xiaoyi/i, /yunxi/i, /google.*普通话|google.*中文|zh-cn/i, /yaoyao/i, /ting-?ting/i, /huihui/i]
+        : [/aria|jenny|samantha|google us english/i, /zira|david/i];
+      const langMatches = cachedVoices.filter((v) =>
+        isZh ? /^zh/i.test(v.lang || '') : /^en/i.test(v.lang || '')
+      );
+      const pool = langMatches.length ? langMatches : cachedVoices;
+      for (const re of preferred) {
+        const hit = pool.find((v) => re.test(v.name || ''));
+        if (hit) return hit;
+      }
+      return pool.find((v) => v.default) || pool[0] || null;
+    }
+
+    function splitTtsSentences(text) {
+      const cleaned = String(text || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned) return [];
+      if (cleaned.length <= 60) return [cleaned];
+      const parts = cleaned
+        .split(/(?<=[。！？；!?;\n])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const merged = [];
+      for (const p of parts) {
+        if (merged.length && (merged[merged.length - 1].length + p.length) <= 48) {
+          merged[merged.length - 1] += p;
+        } else {
+          merged.push(p);
+        }
+      }
+      return merged.length ? merged : [cleaned];
+    }
+
+    function clearTtsTimers() {
+      if (ttsCooldownTimer) {
+        clearTimeout(ttsCooldownTimer);
+        ttsCooldownTimer = null;
+      }
+      if (ttsWatchdogTimer) {
+        clearTimeout(ttsWatchdogTimer);
+        ttsWatchdogTimer = null;
+      }
+    }
+
+    function pumpTtsQueue() {
+      if (!ttsEnabled || !window.speechSynthesis || ttsSpeaking || ttsCooldownTimer) return;
+      if (!ttsQueue.length) return;
+      const next = ttsQueue.shift();
+      if (!next || !next.text) {
+        pumpTtsQueue();
+        return;
+      }
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        const u = new SpeechSynthesisUtterance(next.text);
+        const voiceLang = lang === 'zh' ? 'zh-CN' : 'en-US';
+        u.lang = voiceLang;
+        u.rate = 1.0;
+        const chosen = pickBestVoice(lang);
+        if (chosen) u.voice = chosen;
+        ttsSpeaking = true;
+        const advance = () => {
+          if (ttsWatchdogTimer) {
+            clearTimeout(ttsWatchdogTimer);
+            ttsWatchdogTimer = null;
+          }
+          if (!ttsSpeaking) return;
+          ttsSpeaking = false;
+          pumpTtsQueue();
+        };
+        u.onend = advance;
+        u.onerror = advance;
+        // Watchdog guards against Chromium/Edge silently dropping onend on long utterances.
+        const maxMs = Math.max(4000, Math.min(25000, next.text.length * 420 + 2500));
+        ttsWatchdogTimer = setTimeout(advance, maxMs);
+        window.speechSynthesis.speak(u);
+      } catch {
+        ttsSpeaking = false;
+        clearTtsTimers();
+      }
+    }
+
+    function speakText(text, { priority = 'normal' } = {}) {
+      if (!ttsEnabled || !window.speechSynthesis || !text) return;
+      const sentences = splitTtsSentences(text);
+      if (!sentences.length) return;
+      if (priority === 'high') {
+        // Drop stale intermediate status messages when final result or confirmation arrives.
+        ttsQueue = ttsQueue.filter((item) => item.priority === 'high');
+      } else {
+        const lastQueued = ttsQueue[ttsQueue.length - 1]?.text;
+        if (lastQueued === sentences[0] && sentences.length === 1) return;
+        // Keep queue bounded so delayed progress lines never pile up.
+        if (ttsQueue.length >= 4) ttsQueue.shift();
+      }
+      for (const s of sentences) {
+        ttsQueue.push({ text: s, priority });
+      }
+      pumpTtsQueue();
+    }
+
+    function stopSpeaking() {
+      ttsQueue = [];
+      ttsSpeaking = false;
+      clearTtsTimers();
+      try {
+        if (window.speechSynthesis) {
+          window.speechSynthesis.cancel();
+          // Brief cooldown prevents Chromium from dropping a new utterance fired in the same tick.
+          ttsCooldownTimer = setTimeout(() => {
+            ttsCooldownTimer = null;
+            pumpTtsQueue();
+          }, 40);
+        }
+      } catch {}
+      stopRealtimePlayback();
+    }
+
+    function stopRealtimePlayback() {
+      for (const src of rtActiveSources) {
+        try { src.stop(); } catch {}
+      }
+      rtActiveSources = [];
+      if (rtPlayCtx) rtNextPlayTime = rtPlayCtx.currentTime;
+    }
+
+    function playRealtimePcmDelta(base64Pcm, sampleRate = 24000) {
+      if (!ttsEnabled || !base64Pcm) return;
+      try {
+        if (!rtPlayCtx) {
+          rtPlayCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+          rtNextPlayTime = rtPlayCtx.currentTime;
+        }
+        if (rtPlayCtx.state === 'suspended') {
+          rtPlayCtx.resume().catch(() => {});
+        }
+        const bin = atob(base64Pcm);
+        const samples = Math.floor(bin.length / 2);
+        if (!samples) return;
+        const floatBuf = new Float32Array(samples);
+        for (let i = 0; i < samples; i++) {
+          const lo = bin.charCodeAt(i * 2);
+          const hi = bin.charCodeAt(i * 2 + 1);
+          let val = (hi << 8) | lo;
+          if (val >= 0x8000) val -= 0x10000;
+          floatBuf[i] = val / 32768;
+        }
+        const audioBuf = rtPlayCtx.createBuffer(1, samples, sampleRate);
+        audioBuf.getChannelData(0).set(floatBuf);
+        const src = rtPlayCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(rtPlayCtx.destination);
+        const startAt = Math.max(rtPlayCtx.currentTime + 0.015, rtNextPlayTime);
+        src.start(startAt);
+        rtNextPlayTime = startAt + audioBuf.duration;
+        rtActiveSources.push(src);
+        src.onended = () => {
+          rtActiveSources = rtActiveSources.filter((s) => s !== src);
+        };
+      } catch {}
+    }
+
+    function floatToPcm16Base64(float32, srcRate, dstRate = 16000) {
+      const ratio = srcRate / dstRate;
+      const outLen = Math.max(1, Math.floor(float32.length / ratio));
+      const bytes = new Uint8Array(outLen * 2);
+      for (let i = 0; i < outLen; i++) {
+        const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)] || 0));
+        const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+        bytes[i * 2] = v & 0xff;
+        bytes[i * 2 + 1] = (v >> 8) & 0xff;
+      }
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    }
+
+    function updateStatusUI(nextStatus) {
+      assistantStatus = nextStatus || 'idle';
+      $('state-badge').textContent = t(assistantStatus);
+      const orb = $('btn-orb');
+      orb.classList.toggle('running', assistantStatus === 'running');
+      orb.classList.toggle('paused', assistantStatus === 'soft_paused');
+      orb.classList.toggle('listening', micEnabled && assistantStatus === 'idle');
+    }
+
+    function showConfirmation(confirmId, message) {
+      activeConfirmId = confirmId;
+      $('confirm-msg').textContent = message;
+      $('confirm-card').classList.add('visible');
+    }
+
+    function hideConfirmation() {
+      activeConfirmId = null;
+      $('confirm-card').classList.remove('visible');
+    }
+
+    async function apiPost(url, body, extraHeaders = {}) {
+      const isBinary = body instanceof Blob || body instanceof ArrayBuffer;
+      const headers = {
+        'X-Cockpit-Csrf': csrfToken,
+        ...(isBinary ? {} : { 'Content-Type': 'application/json' }),
+        ...extraHeaders,
+      };
+      const res = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: isBinary ? body : JSON.stringify(body || {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error(data.error || ('HTTP ' + res.status));
+        err.status = res.status;
+        err.unsupportedStt = Boolean(data.unsupportedStt);
+        throw err;
+      }
+      return data;
+    }
+
+    function sendWs(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
+
+    function handleServerEvent(ev) {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.type === 'state') {
+        updateStatusUI(ev.status);
+      } else if (ev.type === 'utterance') {
+        appendFeed('user', (ev.source === 'voice' ? '🎙️ ' : '⌨️ ') + ev.text);
+      } else if (ev.type === 'intent_corrected') {
+        const tag = ev.needsConfirm ? '⚠️ 待确认理解' : '↳ 理解为';
+        appendFeed('step', `${tag}：「${ev.corrected}」`);
+      } else if (ev.type === 'say') {
+        if (rtTranscriptEl) {
+          rtTranscriptEl.textContent = '💬 ' + ev.text;
+          rtTranscriptEl = null;
+        } else {
+          appendFeed('say', '💬 ' + ev.text);
+        }
+        if (!ev.silentTts) speakText(ev.text);
+      } else if (ev.type === 'realtime_status') {
+        realtimeConnecting = false;
+        realtimeConnected = Boolean(ev.connected);
+        applyLang();
+        if (ev.error) {
+          appendFeed('err', '⚠️ ' + ev.error);
+        } else if (ev.connected) {
+          appendFeed('done', `⚡ 已建立 M2 全双工实时语音通道 (${ev.protocol} · ${ev.model || ''})`);
+        }
+      } else if (ev.type === 'realtime_audio_delta') {
+        playRealtimePcmDelta(ev.delta, ev.sampleRate || 24000);
+      } else if (ev.type === 'realtime_transcript_delta') {
+        if (!rtTranscriptEl) {
+          const div = document.createElement('div');
+          div.className = 'feed-item say';
+          div.textContent = '💬 ';
+          const feed = $('feed');
+          feed.appendChild(div);
+          feed.scrollTop = feed.scrollHeight;
+          rtTranscriptEl = div;
+        }
+        rtTranscriptEl.textContent += ev.delta;
+        $('feed').scrollTop = $('feed').scrollHeight;
+      } else if (ev.type === 'realtime_interrupt') {
+        stopRealtimePlayback();
+        rtTranscriptEl = null;
+      } else if (ev.type === 'mobile_status') {
+        const wasPaired = mobilePaired;
+        mobilePaired = Boolean(ev.paired);
+        mobileIp = ev.mobileIp || '';
+        applyLang();
+        if (mobilePaired && !wasPaired && clientRole === 'desktop') {
+          $('qr-modal').classList.remove('visible');
+          appendFeed('done', `📱 手机遥控已安全接入 (${mobileIp || 'LAN'})`);
+        }
+        if ($('qr-modal').classList.contains('visible')) {
+          $('qr-status').textContent = mobilePaired
+            ? `✅ 已连接手机 (${mobileIp}) · 如需换设备请先点「断开并关端口」`
+            : (ev.lanActive ? `等待同 Wi-Fi 手机扫码连接 (${ev.lanHost}:${ev.lanPort})` : '局域网监听已关闭');
+        }
+      } else if (ev.type === 'aim') {
+        appendFeed('aim', `🎯 [${ev.scope === 'browser' ? 'Chrome' : 'Desktop'}] ${ev.label}`);
+      } else if (ev.type === 'step_start') {
+        appendFeed('step', `⚡ ${ev.op}${ev.detail ? ': ' + ev.detail : ''}`);
+      } else if (ev.type === 'step_done') {
+        if (clientRole === 'mobile' && ev.op === '📱 手机麦') return;
+        appendFeed('step', `✓ ${ev.op}${ev.detail ? ': ' + ev.detail : ''}`);
+      } else if (ev.type === 'step_error') {
+        if (clientRole === 'mobile' && ev.op === '📱 手机麦') return;
+        appendFeed('err', `⚠️ ${ev.op}: ${ev.error}`);
+      } else if (ev.type === 'confirmation_required') {
+        showConfirmation(ev.confirmId, ev.message);
+        speakText(lang === 'zh' ? '请确认高危操作' : 'Please confirm high risk action', { priority: 'high' });
+      } else if (ev.type === 'confirmation_resolved') {
+        hideConfirmation();
+      } else if (ev.type === 'interrupted') {
+        stopSpeaking();
+        hideConfirmation();
+        appendFeed('step', '⏹ ' + (ev.reason || 'Interrupted'));
+      } else if (ev.type === 'done') {
+        appendFeed('done', '✅ ' + ev.text);
+        speakText(ev.text, { priority: 'high' });
+      } else if (ev.type === 'error') {
+        appendFeed('err', '❌ ' + ev.error);
+      }
+    }
+
+    let sseSource = null;
+    let preRollPcm = [];
+    let activePcmChunks = [];
+    let latestProcRms = 0;
+    let latestProcPeak = 0;
+    let maxPeakSinceOpen = 0;
+    let procFrameCount = 0;
+    let micWatchdogTimer = null;
+
+    function reportMobileEvent(kind, message, { echoLocal = false } = {}) {
+      if (echoLocal && clientRole === 'mobile') {
+        appendFeed(kind === 'error' ? 'err' : 'step', (kind === 'error' ? '⚠️ ' : '📱 ') + message);
+      }
+      if (clientRole !== 'mobile' || !csrfToken) return;
+      apiPost('/api/mobile-event', { kind, message }).catch(() => {});
+    }
+
+    window.addEventListener('error', (e) => {
+      if (clientRole === 'mobile') {
+        reportMobileEvent('error', `页面异常: ${e.message || 'unknown'}`, { echoLocal: true });
+      }
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      if (clientRole === 'mobile') {
+        const msg = e.reason?.message || String(e.reason || 'unhandled');
+        reportMobileEvent('error', `异步异常: ${msg}`, { echoLocal: true });
+      }
+    });
+
+    function downsampleToInt16(float32, srcRate, dstRate = 16000) {
+      const ratio = srcRate / dstRate;
+      const outLen = Math.max(1, Math.floor(float32.length / ratio));
+      const pcm16 = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)] || 0));
+        pcm16[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+      }
+      return pcm16;
+    }
+
+    function encodeWavBlob(int16Chunks, sampleRate = 16000) {
+      let totalSamples = 0;
+      for (const c of int16Chunks) totalSamples += c.length;
+      const dataBytes = totalSamples * 2;
+      const buf = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buf);
+      const writeAscii = (off, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+      };
+      writeAscii(0, 'RIFF');
+      view.setUint32(4, 36 + dataBytes, true);
+      writeAscii(8, 'WAVE');
+      writeAscii(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // Mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeAscii(36, 'data');
+      view.setUint32(40, dataBytes, true);
+      let byteOffset = 44;
+      for (const chunk of int16Chunks) {
+        for (let i = 0; i < chunk.length; i++) {
+          view.setInt16(byteOffset, chunk[i], true);
+          byteOffset += 2;
+        }
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    function connectEventSourceFallback() {
+      if (sseSource || typeof EventSource === 'undefined') return;
+      try {
+        sseSource = new EventSource('/api/events');
+        sseSource.onmessage = (e) => {
+          if (ws && ws.readyState === WebSocket.OPEN) return;
+          try { handleServerEvent(JSON.parse(e.data)); } catch {}
+        };
+      } catch {}
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      try {
+        ws = new WebSocket(`${proto}//${location.host}/ws`);
+      } catch {
+        connectEventSourceFallback();
+        return;
+      }
+      ws.onmessage = (e) => {
+        try {
+          handleServerEvent(JSON.parse(e.data));
+        } catch {}
+      };
+      ws.onerror = () => {
+        // Fallback to HTTPS SSE when iOS Safari / WebView blocks self-signed WSS
+        connectEventSourceFallback();
+      };
+      ws.onclose = () => {
+        connectEventSourceFallback();
+        setTimeout(connectWebSocket, 2500);
+      };
+    }
+
+    async function bootstrap() {
+      try {
+        const res = await fetch('/api/session', { credentials: 'same-origin' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Unauthorized');
+        csrfToken = data.csrfToken;
+        clientRole = data.role === 'mobile' ? 'mobile' : 'desktop';
+        if (clientRole === 'mobile') {
+          document.body.classList.add('is-mobile');
+          $('chk-autosend').checked = true; // Enable 1.2s post-IME auto-send by default on mobile
+          ttsEnabled = false;
+        }
+        if (data.mobile) {
+          document.body.classList.toggle('lan-allowed', Boolean(data.mobile.lanAllowed));
+          mobilePaired = Boolean(data.mobile.paired);
+          mobileIp = data.mobile.mobileIp || '';
+        }
+        const gw = data.gateway || {};
+        if (gw.isConfigured) {
+          $('gw-dot').className = 'dot';
+          $('gw-info').textContent = `${gw.providerName} · ${gw.model}`;
+        } else {
+          $('gw-dot').className = 'dot warn';
+          $('gw-info').textContent = t('gwMissing');
+        }
+        if (data.realtime?.connected) {
+          realtimeConnected = true;
+        }
+        applyLang();
+        updateStatusUI(data.status || 'idle');
+        if (data.pendingConfirmation) {
+          showConfirmation(data.pendingConfirmation.confirmId, data.pendingConfirmation.message);
+        }
+        appendFeed('say', clientRole === 'mobile' ? t('welcomeMobile') : t('welcome'));
+        if (clientRole === 'mobile') {
+          const ua = navigator.userAgent || '';
+          const uaHint = /MicroMessenger/i.test(ua)
+            ? '微信内置浏览器'
+            : /iPhone|iPad|iPod/i.test(ua)
+              ? (/CriOS/i.test(ua) ? 'iOS Chrome' : 'iOS Safari')
+              : /Android/i.test(ua)
+                ? (/Chrome/i.test(ua) ? 'Android Chrome' : 'Android 浏览器')
+                : '其他浏览器';
+          const hasMicApi = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+          reportMobileEvent('info', `手机页面已就绪 (v2 · ${uaHint} · micAPI=${hasMicApi ? '有' : '无'} · HTTPS=${location.protocol === 'https:' ? '是' : '否'})`, { echoLocal: true });
+        }
+        connectWebSocket();
+      } catch (err) {
+        $('gw-dot').className = 'dot danger';
+        $('gw-info').textContent = err.message;
+      }
+    }
+
+    // Optional browser speech helper (kept alive while mic is on for low-latency interim/final text)
+    function startBrowserInterimHelper() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || browserSrBroken || browserRecognizer) return;
+      try {
+        const rec = new SR();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
+        rec.onresult = (ev) => {
+          let finalPart = '';
+          let interimPart = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const txt = ev.results[i][0].transcript;
+            if (ev.results[i].isFinal) finalPart += txt;
+            else interimPart += txt;
+          }
+          if (finalPart.trim()) browserFinalText = (browserFinalText + ' ' + finalPart).trim();
+          if (interimPart.trim()) browserInterimText = interimPart.trim();
+        };
+        rec.onerror = (ev) => {
+          if (ev?.error === 'network' || ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            browserSrBroken = true;
+          }
+        };
+        rec.onend = () => {
+          browserRecognizer = null;
+          if (micEnabled && !browserSrBroken) {
+            setTimeout(startBrowserInterimHelper, 250);
+          }
+        };
+        rec.start();
+        browserRecognizer = rec;
+      } catch {}
+    }
+
+    function stopBrowserInterimHelper() {
+      if (!browserRecognizer) return;
+      try { browserRecognizer.onend = null; browserRecognizer.stop(); } catch {}
+      browserRecognizer = null;
+    }
+
+    function beginUtteranceCapture() {
+      if (recordingUtterance || !micStream) return;
+      recordingUtterance = true;
+      discardCapture = false;
+      // Seed with ~350ms pre-roll PCM so the first syllable is never clipped!
+      activePcmChunks = preRollPcm.slice(-5);
+      browserInterimText = '';
+      browserFinalText = '';
+      $('orb-caption').textContent = t('orbHintRecording');
+      startBrowserInterimHelper();
+    }
+
+    async function finishUtteranceCapture() {
+      if (!recordingUtterance) return;
+      recordingUtterance = false;
+      const shouldDiscard = discardCapture;
+      discardCapture = false;
+      const capturedChunks = activePcmChunks;
+      activePcmChunks = [];
+      const fallbackText = (browserFinalText || browserInterimText || '').trim();
+      browserInterimText = '';
+      browserFinalText = '';
+
+      if (shouldDiscard) {
+        $('orb-caption').textContent = micEnabled ? t('orbHintListen') : t('orbHintOff');
+        return;
+      }
+      if (!gatewaySttSupported) {
+        if (fallbackText) {
+          await submitCommand(fallbackText, 'voice');
+        } else if (browserSrBroken && !sttNoticeShown) {
+          sttNoticeShown = true;
+          const msg = lang === 'zh'
+            ? '⚠️ 当前网关与本机离线引擎均无法语音转写，请使用下方输入框。'
+            : '⚠️ STT unavailable; please use the input box below.';
+          appendFeed('err', msg);
+          reportMobileEvent('error', msg);
+        }
+        $('orb-caption').textContent = micEnabled ? t('orbHintListen') : t('orbHintOff');
+        return;
+      }
+
+      const wavBlob = encodeWavBlob(capturedChunks, 16000);
+      if (wavBlob.size < 1600 && !fallbackText) {
+        reportMobileEvent('info', `音频帧过短 (${wavBlob.size}B, frames=${procFrameCount}, ctx=${audioCtx?.state || 'none'})`, { echoLocal: true });
+        $('orb-caption').textContent = micEnabled ? t('orbHintListen') : t('orbHintOff');
+        return;
+      }
+      const sec = ((wavBlob.size - 44) / 32000).toFixed(1);
+      reportMobileEvent('info', `已录到手机语音 (${sec}s)，正在转写…`, { echoLocal: true });
+      $('orb-caption').textContent = t('orbHintTranscribing');
+      try {
+        const stt = await apiPost('/api/transcribe', wavBlob, {
+          'Content-Type': 'audio/wav',
+          'X-Audio-Lang': lang,
+        });
+        const finalTxt = (stt.text || fallbackText || '').trim();
+        if (finalTxt) {
+          await submitCommand(finalTxt, 'voice');
+        } else {
+          reportMobileEvent('info', '语音片段未识别出有效文字（可靠近手机麦再说一次）', { echoLocal: true });
+        }
+      } catch (err) {
+        if (err.unsupportedStt) {
+          gatewaySttSupported = false;
+        }
+        if (fallbackText) {
+          await submitCommand(fallbackText, 'voice');
+        } else if (!err.unsupportedStt || !sttNoticeShown) {
+          if (err.unsupportedStt) sttNoticeShown = true;
+          appendFeed('err', '⚠️ ' + err.message);
+          reportMobileEvent('error', err.message);
+        }
+      } finally {
+        $('orb-caption').textContent = micEnabled ? t('orbHintListen') : t('orbHintOff');
+      }
+    }
+
+    // Best-practice Two-Stage Local WebAudio VAD (300Hz - 3400Hz human vocal band)
+    async function toggleHandsFreeMic() {
+      if (micEnabled) {
+        micEnabled = false;
+        if (window.__cockpitSpaceDown) document.removeEventListener('keydown', window.__cockpitSpaceDown);
+        if (window.__cockpitSpaceUp) document.removeEventListener('keyup', window.__cockpitSpaceUp);
+        if (vadTimer) clearInterval(vadTimer);
+        vadTimer = null;
+        if (micWatchdogTimer) clearTimeout(micWatchdogTimer);
+        micWatchdogTimer = null;
+        if (rtProcessor) {
+          try { if (rtProcessor.port) rtProcessor.port.onmessage = null; } catch {}
+          try { rtProcessor.disconnect(); } catch {}
+          rtProcessor = null;
+          window.__guihandRtProcessor = null;
+        }
+        captureMode = 'none';
+        stopBrowserInterimHelper();
+        finishUtteranceCapture();
+        if (micStream) micStream.getTracks().forEach((tr) => tr.stop());
+        micStream = null;
+        if (audioCtx) audioCtx.close().catch(() => {});
+        audioCtx = null;
+        $('orb-ring').style.transform = 'scale(1)';
+        updateStatusUI(assistantStatus);
+        $('orb-caption').textContent = t('orbHintOff');
+        return;
+      }
+
+      try {
+        if (clientRole === 'mobile') {
+          $('orb-caption').textContent = '⏳ 正在请求手机麦克风权限…';
+          reportMobileEvent('info', '已点击手机 🎙️ 麦克风球，正在请求麦克风权限…', { echoLocal: true });
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error(lang === 'zh'
+            ? '当前页面未处于 HTTPS 安全上下文或浏览器禁用麦克风 API，请用系统浏览器(Safari/Chrome)重扫 https:// 二维码'
+            : 'Microphone requires HTTPS secure context.');
+        }
+        // Unlock AudioContext synchronously inside the user tap gesture (critical on iOS Safari & Android!)
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) {
+          throw new Error(lang === 'zh' ? '当前浏览器不支持 WebAudio AudioContext' : 'WebAudio AudioContext unsupported.');
+        }
+        audioCtx = new AC();
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        // On mobile M1 (where TTS is muted by default), plain { audio: true } uses the
+        // hardware MIC source instead of WebRTC VOICE_COMMUNICATION (which MIUI / Redmi Note 9
+        // frequently suppresses to 0.0000!).
+        const audioConstraints = clientRole === 'mobile' && !ttsEnabled
+          ? true
+          : {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            };
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+        const src = audioCtx.createMediaStreamSource(micStream);
+        const hp = audioCtx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 300;
+        const lp = audioCtx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 3400;
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(hp);
+        hp.connect(lp);
+        lp.connect(analyser);
+
+        // Universal WebAudio 16kHz PCM16 capture (powers both M1 WAV pre-roll & M2 Full-Duplex)
+        // Prefer off-main-thread same-origin AudioWorkletProcessor; fall back to ScriptProcessorNode.
+        preRollPcm = [];
+        activePcmChunks = [];
+        latestProcRms = 0;
+        latestProcPeak = 0;
+        maxPeakSinceOpen = 0;
+        procFrameCount = 0;
+        captureMode = 'none';
+
+        const handlePcmFrame = (input, rmsVal, peakVal) => {
+          if (!micEnabled) return;
+          procFrameCount += 1;
+          latestProcRms = rmsVal;
+          latestProcPeak = peakVal;
+          if (peakVal > maxPeakSinceOpen) maxPeakSinceOpen = peakVal;
+          if (realtimeConnected) {
+            const b64 = floatToPcm16Base64(input, audioCtx.sampleRate, 16000);
+            sendWs({ type: 'realtime_audio', audio: b64 });
+            return;
+          }
+          const pcm16 = downsampleToInt16(input, audioCtx.sampleRate, 16000);
+          if (recordingUtterance) {
+            activePcmChunks.push(pcm16);
+          } else {
+            preRollPcm.push(pcm16);
+            if (preRollPcm.length > 6) preRollPcm.shift();
+          }
+        };
+
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        silentGain.connect(audioCtx.destination);
+
+        let workletLoaded = false;
+        if (audioCtx.audioWorklet && typeof AudioWorkletNode === 'function') {
+          try {
+            await audioCtx.audioWorklet.addModule('/audio-worklet.js');
+            const workletNode = new AudioWorkletNode(audioCtx, 'guihand-capture-processor');
+            workletNode.port.onmessage = (ev) => {
+              const d = ev.data;
+              if (!d || !d.pcm) return;
+              handlePcmFrame(d.pcm, Number(d.rms) || 0, Number(d.peak) || 0);
+            };
+            src.connect(workletNode);
+            workletNode.connect(silentGain);
+            rtProcessor = workletNode;
+            window.__guihandRtProcessor = workletNode;
+            captureMode = 'worklet';
+            workletLoaded = true;
+          } catch {}
+        }
+
+        if (!workletLoaded && typeof audioCtx.createScriptProcessor === 'function') {
+          const sp = audioCtx.createScriptProcessor(4096, 1, 1);
+          sp.onaudioprocess = (ev) => {
+            if (!micEnabled) return;
+            const input = ev.inputBuffer.getChannelData(0);
+            let sumSq = 0;
+            let peak = 0;
+            for (let i = 0; i < input.length; i++) {
+              const v = input[i];
+              sumSq += v * v;
+              const av = v < 0 ? -v : v;
+              if (av > peak) peak = av;
+            }
+            handlePcmFrame(input, Math.sqrt(sumSq / Math.max(1, input.length)), peak);
+          };
+          src.connect(sp);
+          sp.connect(silentGain);
+          rtProcessor = sp;
+          window.__guihandRtProcessor = sp;
+          captureMode = 'script-processor';
+        }
+        audioCtx.onstatechange = () => {
+          if (micEnabled && audioCtx?.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+          }
+        };
+
+        const audioTrack = micStream?.getAudioTracks?.()[0];
+        const trackMeta = audioTrack
+          ? `track=${audioTrack.readyState}, muted=${audioTrack.muted}`
+          : 'track=none';
+        const pcm = new Float32Array(analyser.fftSize);
+        micEnabled = true;
+        reportMobileEvent('info', `手机常驻免提麦克风已开启 (${audioCtx.sampleRate}Hz, ${audioCtx.state}, ${trackMeta})`, { echoLocal: true });
+        if (micWatchdogTimer) clearTimeout(micWatchdogTimer);
+        micWatchdogTimer = setTimeout(() => {
+          if (!micEnabled) return;
+          if (procFrameCount === 0) {
+            reportMobileEvent(
+              'error',
+              `麦克风已开启但未收到音频帧 (ctx=${audioCtx?.state || 'none'}, ${trackMeta})；请改用 Chrome 或下方输入框语音输入`,
+              { echoLocal: true },
+            );
+          } else if (maxPeakSinceOpen === 0) {
+            reportMobileEvent(
+              'error',
+              `收到 ${procFrameCount} 个音频帧但信号全为 0（${trackMeta}）！疑似小米浏览器静音了网页麦克风，请换用 Chrome 浏览器打开，或直接用下方手机键盘语音输入`,
+              { echoLocal: true },
+            );
+          }
+        }, 3000);
+        speechStartAt = 0;
+        lastVoiceAt = 0;
+        softPauseSent = false;
+        let spaceHolding = false;
+        vadTracker = window.GuiHandVad
+          ? window.GuiHandVad.createVadTracker({
+              softPauseMs: 180,
+              hardBargeMs: 380,
+              idleConfirmMs: 200,
+              transientResetMs: 220,
+              silenceEndMs: 1100,
+              noiseEscapeMs: 750,
+            })
+          : null;
+        startBrowserInterimHelper();
+        updateStatusUI(assistantStatus);
+        $('orb-caption').textContent = t('orbHintListen');
+
+        const onSpaceDown = (e) => {
+          if (e.code !== 'Space' || e.repeat || document.activeElement === $('txt-input')) return;
+          if (!micEnabled) return;
+          e.preventDefault();
+          spaceHolding = true;
+          vadTracker?.reset();
+          stopSpeaking();
+          if (assistantStatus === 'running' || assistantStatus === 'soft_paused') {
+            sendWs({ type: 'barge_in', reason: 'Push-to-talk barge-in' });
+          }
+          beginUtteranceCapture();
+        };
+        const onSpaceUp = (e) => {
+          if (e.code !== 'Space' || !spaceHolding) return;
+          spaceHolding = false;
+          vadTracker?.reset();
+          speechStartAt = 0;
+          softPauseSent = false;
+          finishUtteranceCapture();
+        };
+        window.__cockpitSpaceDown = onSpaceDown;
+        window.__cockpitSpaceUp = onSpaceUp;
+        document.addEventListener('keydown', onSpaceDown);
+        document.addEventListener('keyup', onSpaceUp);
+
+        let meterTick = 0;
+        vadTimer = setInterval(() => {
+          if (!analyser) return;
+          analyser.getFloatTimeDomainData(pcm);
+          let sumSq = 0;
+          for (let i = 0; i < pcm.length; i++) sumSq += pcm[i] * pcm[i];
+          const analyserRms = Math.sqrt(sumSq / pcm.length);
+          const rms = Math.max(analyserRms, latestProcRms);
+          const scale = Math.min(1.42, 1 + rms * 8.0);
+          $('orb-ring').style.transform = `scale(${scale.toFixed(3)})`;
+          if (clientRole === 'mobile' && !recordingUtterance && !realtimeConnected) {
+            meterTick = (meterTick + 1) % 6;
+            if (meterTick === 0) {
+              const pct = Math.min(100, Math.round(rms * 500));
+              const peakPct = Math.min(100, Math.round(maxPeakSinceOpen * 100));
+              $('orb-caption').textContent = `👂 监听中 · 音量 ${pct}%（峰值 ${peakPct}% · ${captureMode} · 帧 ${procFrameCount}）`;
+            }
+          }
+
+          if (spaceHolding || realtimeConnected || !vadTracker) return;
+
+          const activeBusy = assistantStatus === 'running' || assistantStatus === 'soft_paused';
+          const { events } = vadTracker.step(rms, performance.now(), {
+            activeBusy,
+            recording: recordingUtterance,
+          });
+          for (const ev of events) {
+            if (ev.type === 'begin_capture') {
+              beginUtteranceCapture();
+            } else if (ev.type === 'soft_pause') {
+              if (ev.paused) {
+                stopSpeaking();
+                if (assistantStatus === 'running') {
+                  sendWs({ type: 'vad_soft_pause', paused: true });
+                }
+              } else {
+                sendWs({ type: 'vad_soft_pause', paused: false });
+              }
+            } else if (ev.type === 'barge_in') {
+              sendWs({ type: 'barge_in', reason: ev.reason || 'Voice barge-in' });
+            } else if (ev.type === 'discard_capture') {
+              if (recordingUtterance) {
+                discardCapture = true;
+                finishUtteranceCapture();
+              }
+            } else if (ev.type === 'end_capture') {
+              if (recordingUtterance) {
+                if (ev.reason === 'noise_escape') {
+                  reportMobileEvent('info', '检测到持续底噪，已自动结束收音并更新底噪基准');
+                }
+                finishUtteranceCapture();
+              }
+            }
+          }
+        }, 30);
+      } catch (err) {
+        const msg = `${err.name ? err.name + ': ' : ''}${err.message || 'Microphone permission denied'}`;
+        $('orb-caption').textContent = '⚠️ ' + msg;
+        appendFeed('err', '🎙️ ' + msg);
+        reportMobileEvent('error', msg);
+      }
+    }
+
+    async function submitCommand(text, source) {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      stopSpeaking();
+      if (!sendWs({ type: 'utterance', text: clean, source })) {
+        await apiPost('/api/utterance', { text: clean, source });
+      }
+    }
+
+    $('btn-realtime').addEventListener('click', () => {
+      if (realtimeConnecting) return;
+      if (realtimeConnected) {
+        sendWs({ type: 'realtime_disconnect' });
+      } else {
+        realtimeConnecting = true;
+        sendWs({ type: 'realtime_connect' });
+      }
+    });
+    $('btn-orb').addEventListener('click', toggleHandsFreeMic);
+    $('btn-stop').addEventListener('click', () => {
+      stopSpeaking();
+      if (!sendWs({ type: 'barge_in', reason: 'Manual stop button' })) {
+        apiPost('/api/barge-in', { reason: 'Manual stop button' }).catch(() => {});
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        stopSpeaking();
+        sendWs({ type: 'barge_in', reason: 'Cockpit Escape key' });
+      }
+    });
+    $('btn-approve').addEventListener('click', () => {
+      if (!activeConfirmId) return;
+      const id = activeConfirmId;
+      hideConfirmation();
+      if (!sendWs({ type: 'confirm', confirmId: id, approved: true })) {
+        apiPost('/api/confirm', { confirmId: id, approved: true }).catch(() => {});
+      }
+    });
+    $('btn-decline').addEventListener('click', () => {
+      if (!activeConfirmId) return;
+      const id = activeConfirmId;
+      hideConfirmation();
+      if (!sendWs({ type: 'confirm', confirmId: id, approved: false })) {
+        apiPost('/api/confirm', { confirmId: id, approved: false }).catch(() => {});
+      }
+    });
+    async function openPhonePairingModal() {
+      $('qr-modal').classList.add('visible');
+      $('qr-status').textContent = '⏳ 正在开启私网端口并生成 90 秒一次性二维码…';
+      try {
+        const offer = await apiPost('/api/lan/pair', {});
+        $('qr-svg-wrap').innerHTML = offer.qrSvg || '';
+        $('qr-url').textContent = offer.pairUrl || '';
+        if (offer.tlsFingerprint) {
+          $('qr-sec-note').textContent =
+            `🔒 HTTPS 加密 (证书指纹 ${offer.tlsFingerprint}) · 首次扫码若提示自签名证书，点一次「高级 → 继续前往」即可解锁手机常驻免提麦克风！`;
+        }
+        if (qrExpireTimer) clearInterval(qrExpireTimer);
+        let remain = Number(offer.ttlSeconds) || 90;
+        const renderRemain = () => {
+          if (mobilePaired) {
+            $('qr-status').textContent = `✅ 已绑定手机 (${mobileIp})`;
+            return;
+          }
+          if (remain <= 0) {
+            $('qr-status').textContent = '⚠️ 二维码已过期，请点击「↻ 刷新二维码」';
+            clearInterval(qrExpireTimer);
+            return;
+          }
+          $('qr-status').textContent = `请在 ${remain}s 内用同 Wi-Fi 手机相机/浏览器扫码`;
+          remain--;
+        };
+        renderRemain();
+        qrExpireTimer = setInterval(renderRemain, 1000);
+      } catch (err) {
+        $('qr-svg-wrap').innerHTML = '';
+        $('qr-url').textContent = '';
+        $('qr-status').textContent = '❌ ' + err.message;
+      }
+    }
+
+    function cancelAutoSend() {
+      if (autoSendTimer) {
+        clearInterval(autoSendTimer);
+        autoSendTimer = null;
+      }
+      $('autosend-bar').classList.remove('visible');
+    }
+
+    function scheduleAutoSendIfEnabled() {
+      cancelAutoSend();
+      if (!$('chk-autosend').checked || imeComposing) return;
+      const val = $('txt-input').value.trim();
+      if (!val) return;
+      autoSendDeadline = performance.now() + 1500;
+      $('autosend-bar').classList.add('visible');
+      autoSendTimer = setInterval(() => {
+        if (imeComposing || !$('txt-input').value.trim()) {
+          cancelAutoSend();
+          return;
+        }
+        const left = Math.max(0, (autoSendDeadline - performance.now()) / 1000);
+        if (left <= 0) {
+          cancelAutoSend();
+          const toSend = $('txt-input').value.trim();
+          if (toSend) {
+            $('txt-input').value = '';
+            submitCommand(toSend, clientRole === 'mobile' ? 'voice' : 'text');
+          }
+          return;
+        }
+        $('autosend-text').textContent = lang === 'zh'
+          ? `⏳ ${left.toFixed(1)}s 后自动发送…（点击此处取消）`
+          : `⏳ Auto-sending in ${left.toFixed(1)}s… (tap to cancel)`;
+      }, 100);
+    }
+
+    $('btn-phone').addEventListener('click', openPhonePairingModal);
+    $('btn-qr-refresh').addEventListener('click', openPhonePairingModal);
+    $('btn-qr-close').addEventListener('click', () => {
+      if (qrExpireTimer) clearInterval(qrExpireTimer);
+      $('qr-modal').classList.remove('visible');
+    });
+    $('btn-qr-revoke').addEventListener('click', async () => {
+      if (qrExpireTimer) clearInterval(qrExpireTimer);
+      try {
+        await apiPost('/api/lan/revoke', {});
+        $('qr-svg-wrap').innerHTML = '';
+        $('qr-url').textContent = '';
+        $('qr-status').textContent = '✅ 已断开手机会话并关闭局域网监听端口';
+        appendFeed('step', '🔒 已断开手机遥控并关闭局域网端口');
+      } catch (err) {
+        $('qr-status').textContent = '❌ ' + err.message;
+      }
+    });
+    $('autosend-bar').addEventListener('click', cancelAutoSend);
+
+    const txtInput = $('txt-input');
+    const bargeInOnMobileTyping = () => {
+      if (clientRole !== 'mobile') return;
+      if (assistantStatus === 'running' || assistantStatus === 'soft_paused') {
+        stopSpeaking();
+        sendWs({ type: 'barge_in', reason: 'Mobile voice keyboard barge-in' });
+      }
+    };
+    txtInput.addEventListener('compositionstart', () => {
+      imeComposing = true;
+      cancelAutoSend();
+      bargeInOnMobileTyping();
+    });
+    txtInput.addEventListener('compositionend', () => {
+      imeComposing = false;
+      scheduleAutoSendIfEnabled();
+    });
+    txtInput.addEventListener('input', () => {
+      if (txtInput.value.trim()) bargeInOnMobileTyping();
+      if (!imeComposing) scheduleAutoSendIfEnabled();
+    });
+    txtInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !imeComposing) {
+        e.preventDefault();
+        cancelAutoSend();
+        const val = txtInput.value.trim();
+        if (!val) return;
+        txtInput.value = '';
+        submitCommand(val, clientRole === 'mobile' ? 'voice' : 'text');
+      }
+    });
+
+    $('composer').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      cancelAutoSend();
+      const val = txtInput.value.trim();
+      if (!val) return;
+      txtInput.value = '';
+      await submitCommand(val, clientRole === 'mobile' ? 'voice' : 'text');
+    });
+    $('btn-tts').addEventListener('click', () => {
+      ttsEnabled = !ttsEnabled;
+      $('btn-tts').classList.toggle('active', ttsEnabled);
+      if (!ttsEnabled) stopSpeaking();
+      applyLang();
+    });
+    $('btn-lang').addEventListener('click', () => {
+      lang = lang === 'zh' ? 'en' : 'zh';
+      applyLang();
+    });
+
+    applyLang();
+    bootstrap();
+  </script>
+</body>
+</html>

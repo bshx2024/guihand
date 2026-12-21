@@ -1,4 +1,4 @@
-const { execFile } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 
 // Optional system bindings (python3-dbus and python3-xlib). Use the AT-SPI
 // wire protocol directly so an object is identified by its unique bus owner
@@ -17,12 +17,33 @@ ROLES = {7: 'checkbox', 35: 'menuitem', 37: 'tab', 43: 'button',
          44: 'radio', 88: 'link', 130: 'switch'}
 WINDOWS = {16, 23, 69}  # dialog, frame, window
 INPUTS = {11, 40, 51, 52, 61, 79}  # combo, password, slider, spin, text, entry
+PASSWORD_ROLE = 40
+TEXT_ROLES = {61, 79}
 ACTIVE = 1 << 1
 VISIBLE = (1 << 25) | (1 << 30)  # showing and visible
 ENABLED = (1 << 8) | (1 << 24)   # enabled and sensitive
 EXCLUDED = (1 << 6) | (1 << 7) | (1 << 15) | (1 << 27)  # defunct, editable, iconified, stale
 PRIVATE = re.compile(r'@|://|www\.|(?:\d[ -]?){6}|[\w+=/-]{24}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|'
                      r'\b(?:bearer|otp|password|passcode|secret|token|api[ _-]?key|verification code)\b', re.I)
+SENSITIVE_FIELD = re.compile(r'password|passcode|passwd|secret|api[ _-]?key|private[ _-]?key|'
+                             r'access[ _-]?token|auth[ _-]?token|verification[ _-]?code|security[ _-]?code|'
+                             r'\botp\b|\bcvv\b|\bcvc\b|密码|口令|密钥|私钥|验证码|安全码', re.I)
+
+x = None
+root = None
+screen = None
+bus = None
+
+def ensure_connections():
+    global x, root, screen, bus
+    if x is None:
+        x = display.Display()
+        screen = x.screen()
+        root = screen.root
+    if bus is None:
+        address = dbus.SessionBus().call_blocking('org.a11y.Bus', '/org/a11y/bus',
+                  'org.a11y.Bus', 'GetAddress', '', (), timeout=0.15)
+        bus = dbus.bus.BusConnection(address)
 
 def identity(*parts):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
@@ -47,8 +68,6 @@ def focused():
     return None
 
 def unobstructed(wid, cx, cy):
-    # Ask X which stacked window contains this point. Descend through
-    # window-manager decorations without moving or sampling the pointer.
     top = root
     for _ in range(8):
         top = top.translate_coords(root, cx, cy).child
@@ -96,8 +115,6 @@ def extents(obj):
     return call(obj, 'GetExtents', 'u', 0, interface=COMPONENT)
 
 def hit(win, target):
-    # Resolve the current hit independently. Never send a caller-provided
-    # object path to D-Bus, and never use a coordinate click as a fallback.
     cx = target['x'] + target['width'] // 2
     cy = target['y'] + target['height'] // 2
     obj = win
@@ -130,6 +147,7 @@ def describe(obj, role, bits, frame, wid):
 
 def snapshot(win, frame, wid):
     controls = []
+    masks = []
     pending = deque([(win, 0)])
     seen = set()
     while pending and len(controls) < 64:
@@ -141,7 +159,21 @@ def snapshot(win, frame, wid):
         if not bits:
             continue
         role = call(obj, 'GetRole')
-        if role in INPUTS or (role in WINDOWS and obj != win):
+        if role in INPUTS:
+            if len(masks) < 32:
+                is_sensitive = (role == PASSWORD_ROLE)
+                if not is_sensitive and role in TEXT_ROLES:
+                    try:
+                        raw_name = prop(obj, 'Name') or ''
+                        is_sensitive = bool(SENSITIVE_FIELD.search(raw_name))
+                    except Exception:
+                        is_sensitive = False
+                if is_sensitive:
+                    left, top, width, height = extents(obj)
+                    if width >= 2 and height >= 2:
+                        masks.append(dict(x=left, y=top, width=width, height=height))
+            continue
+        if role in WINDOWS and obj != win:
             continue
         control = describe(obj, role, bits, frame, wid)
         if control and hit(win, control) == obj:
@@ -151,7 +183,7 @@ def snapshot(win, frame, wid):
             for child in children(obj)[:room]:
                 if child[0] == win[0]:
                     pending.append((child, depth + 1))
-    return controls
+    return controls, masks
 
 def verify(win, frame, owner, target, press):
     obj = hit(win, target)
@@ -172,30 +204,38 @@ def verify(win, frame, owner, target, press):
     return not press or bool(call(obj, 'DoAction', 'i', 0, interface=ACTION))
 
 def main(request):
-    global x, root, screen, bus
-    x = display.Display()
-    screen = x.screen()
-    root = screen.root
+    ensure_connections()
     owner = focused()
     if not owner:
         return None
-    address = dbus.SessionBus().call_blocking('org.a11y.Bus', '/org/a11y/bus',
-              'org.a11y.Bus', 'GetAddress', '', (), timeout=0.15)
-    bus = dbus.bus.BusConnection(address)
     win = active_window(owner[1])
     if not win:
         return None
     token, frame = identity(owner, win), extents(win)
     if request['op'] == 'snapshot':
-        controls = snapshot(win, frame, owner[0])
+        controls, masks = snapshot(win, frame, owner[0])
         if state(win) & ACTIVE and focused() == owner:
-            return dict(window=token, controls=controls)
+            return dict(window=token, controls=controls, masks=masks)
         return None
     if token != request['window']:
         return False
     return verify(win, frame, owner, request['control'], request['op'] == 'press')
 
-print(json.dumps(main(json.load(sys.stdin))))
+if '--loop' in sys.argv:
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            res = main(json.loads(raw))
+        except Exception:
+            x = None
+            bus = None
+            res = None
+        sys.stdout.write(json.dumps(res) + '\n')
+        sys.stdout.flush()
+else:
+    print(json.dumps(main(json.load(sys.stdin))))
 `;
 
 const token = (value) =>
@@ -204,7 +244,8 @@ const token = (value) =>
 function createAdapter({
   platform = process.platform,
   env = process.env,
-  exec = execFile,
+  exec,
+  start = spawn,
 } = {}) {
   const {
     DISPLAY,
@@ -221,33 +262,170 @@ function createAdapter({
     !env.HYPRLAND_INSTANCE_SIGNATURE &&
     (!env.XDG_SESSION_TYPE || env.XDG_SESSION_TYPE === "x11");
 
+  const childEnv = {
+    DISPLAY,
+    XAUTHORITY,
+    HOME,
+    DBUS_SESSION_BUS_ADDRESS,
+    XDG_RUNTIME_DIR,
+  };
+
+  let daemon = null;
+  let activeCancel = null;
+
+  function dispose() {
+    const current = daemon;
+    daemon = null;
+    if (activeCancel) {
+      const fn = activeCancel;
+      activeCancel = null;
+      fn();
+    }
+    if (current?.child && current.child.exitCode === null) {
+      try {
+        current.child.kill("SIGKILL");
+      } catch {}
+    }
+  }
+
+  function ensureDaemon() {
+    if (daemon && daemon.child.exitCode === null && !daemon.dead) return daemon;
+    const child = start("/usr/bin/python3", ["-I", "-B", "-c", helper, "--loop"], {
+      env: childEnv,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const state = {
+      child,
+      buffer: "",
+      queue: [],
+      waiter: null,
+      dead: false,
+    };
+    const failDaemon = () => {
+      if (state.dead) return;
+      state.dead = true;
+      if (daemon === state) daemon = null;
+      const w = state.waiter;
+      state.waiter = null;
+      if (w) w.reject(Error("helper_closed"));
+      try {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      } catch {}
+    };
+    child.once("error", failDaemon);
+    child.once("close", failDaemon);
+    child.stdin.on("error", failDaemon);
+    child.stdout.on("error", failDaemon);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (state.dead) return;
+      state.buffer += chunk;
+      if (state.buffer.length > 256 * 1024) {
+        failDaemon();
+        return;
+      }
+      let nl;
+      while ((nl = state.buffer.indexOf("\n")) >= 0) {
+        const raw = state.buffer.slice(0, nl).trim();
+        state.buffer = state.buffer.slice(nl + 1);
+        if (!raw) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          failDaemon();
+          return;
+        }
+        if (state.waiter) {
+          const w = state.waiter;
+          state.waiter = null;
+          w.resolve(parsed);
+        } else {
+          state.queue.push(parsed);
+        }
+      }
+    });
+    const setIdle = (idle) => {
+      if (idle) {
+        child.unref?.();
+        child.stdin?.unref?.();
+        child.stdout?.unref?.();
+      } else {
+        child.ref?.();
+        child.stdout?.ref?.();
+      }
+    };
+    setIdle(true);
+    state.setIdle = setIdle;
+    daemon = state;
+    return state;
+  }
+
+  function nextLine(state) {
+    if (state.dead) return Promise.reject(Error("helper_closed"));
+    if (state.queue.length > 0) return Promise.resolve(state.queue.shift());
+    return new Promise((resolve, reject) => {
+      state.waiter = { resolve, reject };
+    });
+  }
+
+  async function runOneShot(request, signal) {
+    const runner = exec || execFile;
+    const output = await new Promise((resolve, reject) => {
+      const child = runner(
+        "/usr/bin/python3",
+        ["-I", "-B", "-c", helper],
+        {
+          env: childEnv,
+          timeout: 1000,
+          killSignal: "SIGKILL",
+          maxBuffer: 256 * 1024,
+          signal: signal?.rawSignal || signal,
+        },
+        (error, out) => (error ? reject(error) : resolve(out)),
+      );
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(request));
+    });
+    if (signal?.aborted) return null;
+    return JSON.parse(output);
+  }
+
+  async function runPersistent(request, signal) {
+    if (activeCancel) dispose();
+    const state = ensureDaemon();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value, killHelper = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (activeCancel === onAbort) activeCancel = null;
+        if (killHelper) dispose();
+        else state.setIdle?.(true);
+        resolve(value);
+      };
+      state.setIdle?.(false);
+      const onAbort = () => finish(null, true);
+      activeCancel = onAbort;
+      const timer = setTimeout(onAbort, 1000);
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      state.child.stdin.write(JSON.stringify(request) + "\n");
+      nextLine(state)
+        .then((reply) => finish(signal?.aborted ? null : reply, false))
+        .catch(() => finish(null, true));
+    });
+  }
+
   async function run(request, signal) {
     if (!supported || signal?.aborted) return null;
     try {
-      const output = await new Promise((resolve, reject) => {
-        const child = exec(
-          "/usr/bin/python3",
-          ["-I", "-B", "-c", helper],
-          {
-            env: {
-              DISPLAY,
-              XAUTHORITY,
-              HOME,
-              DBUS_SESSION_BUS_ADDRESS,
-              XDG_RUNTIME_DIR,
-            },
-            timeout: 1000,
-            killSignal: "SIGKILL",
-            maxBuffer: 256 * 1024,
-            signal,
-          },
-          (error, out) => (error ? reject(error) : resolve(out)),
-        );
-        child.stdin.on("error", () => {});
-        child.stdin.end(JSON.stringify(request));
-      });
+      const reply = exec
+        ? await runOneShot(request, signal)
+        : await runPersistent(request, signal);
       if (signal?.aborted) return null;
-      const reply = JSON.parse(output);
       if (
         request.op === "snapshot" &&
         (!token(reply?.window) || !Array.isArray(reply.controls))
@@ -255,7 +433,6 @@ function createAdapter({
         return null;
       return reply;
     } catch {
-      // Missing bindings, a stale object, a timeout, or a cancelled command.
       return null;
     }
   }
@@ -283,6 +460,8 @@ function createAdapter({
     snapshot: ({ signal } = {}) => run({ op: "snapshot" }, signal),
     matches: (target) => check("matches", target),
     press: (target) => check("press", target),
+    dispose,
+    close: dispose,
   };
 }
 

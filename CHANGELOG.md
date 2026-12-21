@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+### Added
+- Voice & Visual Cockpit (`--cockpit`, `app/cockpit/`) with streaming JSONL orchestration, two-stage WebAudio VAD barge-in, AudioWorklet capture, instant zero-LLM voice commands, click-through Windows aim overlay (`WDA_EXCLUDEFROMCAPTURE`), optional local offline STT (`faster-whisper` / SenseVoice), and M2 full-duplex Realtime support (OpenAI Realtime & Gemini Live).
+- Opt-in private-LAN mobile QR voice remote (`--lan`, requires `GUIHAND_ALLOW_LAN=1`) with self-signed TLS, 90-second single-use ticket, 1-device lock, and instant port shutdown on revoke.
+- Persistent UIA (Windows) / AT-SPI (Linux) worker-isolated daemons, sensitive-field black-box screenshot masking (`app/headless/mask.js`), change-gated screenshots (`ifChanged`), adaptive UIA settle (`waitForChange`), `dryRun` previews, and physical Esc / Esc×2 emergency stop (`app/headless/emergency-stop.js`).
+- `desktop_controls(readText=true)` UIA text reading wrapped in `<untrusted_screen_text>`, tiered paste verification, and per-window UIA timeout circuit breaker.
+- Enterprise security helpers: `confirmMode: "strict"`, `strictTaint` session taint tracking, SHA-256 hash-chained audit logs (`verifyAuditLog`), shared private FS/ACL utilities (`app/headless/fs-security.js`), and randomized Windows IPC pipe suffix (`ipc-id`).
+- GitHub Actions CodeQL SAST workflow (`.github/workflows/codeql.yml`) with pinned commit SHAs and `security-extended` queries.
+
+### Security
+- Made `maskPngBuffer` fail closed on non-PNG/unsupported PNG inputs when sensitive regions require masking, and unconditionally blocked screenshots of visible sensitive windows across the target monitor.
+- Hardened `desktop.blockApps` / `desktop.allowApps` checks against substring and unlocked foreground bypasses, re-verified `browser_act` tab URLs after `navigate`/`create_tab` to prevent redirect TOCTOU, and made `launchSafeShortcut` fail closed on unverified `.lnk` targets, dangerous args, and root escapes.
+- Enforced 4 KB pre-auth frame limits and connection caps on Bridge WebSocket and Native IPC servers, rate limits and queue caps on `/api/transcribe` and local STT, and `lowConfidence` retention against punctuation edits.
+- Restricted custom AI gateway base URLs to `https://` or loopback `http://`, enforced absolute system tool paths and launcher escaping on Windows/POSIX, allowlisted `restoreLocalAgentConfigs` paths, expanded audit log redaction, gated mobile cockpit from approving high-risk confirmations, restricted CGNAT binding to VPN interfaces, and unified `sender.id` validation in Chrome extension `onMessage`.
+
 ## [0.1.4] - 2026-12-20
 
 ### Added
@@ -49,7 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope policy (`policy.json`), human confirmation (MCP elicitation / single-use argument-bound token), and redacted local audit logging (`audit.log`).
 - Least-privilege MV3 Chrome extension with `optional_host_permissions`.
 
-[Unreleased]: https://github.com/bshx2024/guihand/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/bshx2024/guihand/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/bshx2024/guihand/compare/v0.1.4...v0.2.0
+[0.1.4]: https://github.com/bshx2024/guihand/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/bshx2024/guihand/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/bshx2024/guihand/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/bshx2024/guihand/releases/tag/v0.1.1

@@ -127,6 +127,25 @@ args = ["-y", "guihand"]
 
 ---
 
+### Optional: Launch the Voice & Visual Cockpit (`--cockpit`)
+
+Pop out a lightweight, zero-bloat voice & visual mini window directly on top of GuiHand's MCP safety engine—reusing your existing gateway key with no extra desktop installer:
+
+```bash
+# From cloned repository
+npm run cockpit
+
+# Or via npx / global CLI
+npx -y guihand --cockpit
+```
+
+- **Two-stage local WebAudio barge-in (`300Hz–3400Hz` vocal band)**: `~140ms` vocal energy soft-pauses active steps (auto-resuming on transient keyboard taps), while `>=300ms` sustained speech triggers instant hard barge-in; pairs gateway `/v1/audio/transcriptions` with optional browser interim speech and an always-ready text bar.
+- **Observation-anchored line streaming & dual aim overlays**: streams JSON actions line-by-line while halting across window/navigation boundaries to re-anchor `snapshotId` (preventing blind coordinate guessing); renders click-through, non-activating, screenshot-invisible (`WDA_EXCLUDEFROMCAPTURE`) desktop aim boxes on Windows plus live DOM aim boxes inside Chrome tabs.
+- **100% governed by GuiHand safety rails**: loopback-only ephemeral port + single-use ticket exchanged for `HttpOnly; SameSite=Strict` session & CSRF header (never exposing API keys to the UI), with interactive and spoken (`"Confirm" / "Cancel"`) MCP Elicitation approval cards for high-risk actions.
+- **Wireless Mobile QR Voice Remote (`📱 Phone` / `--lan`) *[Frozen / Experimental]***: Disabled and hidden by default (requires `GUIHAND_ALLOW_LAN=1` to expose the `📱 Phone` button or `--lan` flag). If you already use Orca desktop or mobile, prefer **Orca's built-in voice input** directly against GuiHand's MCP core; this LAN QR mode is kept for offline/same-Wi-Fi experiments only (90s single-use SVG QR, 1-device lock, 1-click revoke & port shutdown).
+
+---
+
 ### Usage Examples
 
 Try asking your connected coding agent:
@@ -142,9 +161,9 @@ Try asking your connected coding agent:
 ### Desktop GUI (`desktop_*`)
 - `desktop_windows` — **Zero-screenshot window & app launcher**: list open windows across all monitors (with PII/token title redaction), focus any window in place without disturbing multi-monitor layouts (optional `moveToPrimary: true`), or shell-safely launch any Desktop / Start Menu `.lnk` shortcut (e.g. `豆包`, `微信`, automatically blocking `Uninstall / 卸载` shortcuts) and return its UIA controls in one call.
 - `desktop_controls` — Read visible interactive controls (`button`, `input`, `combobox`, `link`, `tab`, `radio`, `checkbox`, `menuitem`, `switch`, plus opt-in `listitem` via `query` or `role="listitem"`) in the active foreground window on its current monitor (`0–1000` normalized coordinates, zero image tokens, never reading typed `ValuePattern` text).
-- `desktop_click_control` — Activate a control by `index` or unique `name`, using native UIA invocation (`native: true`) for buttons without moving the physical cursor, and verified multi-monitor pointer clicks for inputs and other roles.
-- `desktop_act` — Run 1–8 ordered desktop actions (`open`, `move`, `click`, `double_click`, `right_click`, `scroll`, `press` incl. `f1`–`f12`, `type`, `paste` via atomic UTF-16 clipboard + `Ctrl+V`, `wait` with custom `ms`), supporting explicit `window` focus locking, observed-monitor coordinate memory (preventing cross-monitor drift), and human-takeover protection.
-- `desktop_screenshot` — Capture the primary display (`<= 1440px` JPEG) or a lossless PNG `crop` region (`0–1000` coordinates).
+- `desktop_click_control` — Activate a control by `index` or unique `name`, using native UIA invocation (`native: true`) for buttons without moving the physical cursor, and verified multi-monitor pointer clicks for inputs and other roles. Supports `dryRun: true` preview and `waitForChange: true` adaptive UI settle.
+- `desktop_act` — Run 1–8 ordered desktop actions (`open`, `move`, `click`, `double_click`, `right_click`, `scroll`, `press` incl. `f1`–`f12`, `type`, `paste` via atomic UTF-16 clipboard + `Ctrl+V`, `wait` with custom `ms`), supporting explicit `window` focus locking, observed-monitor coordinate memory (preventing cross-monitor drift), human-takeover protection, `dryRun: true` zero-side-effect preview (returning pixel targets, hit controls, and policy risks), and `waitForChange: true` adaptive UIA settle.
+- `desktop_screenshot` — Capture the active/primary display (`<= 1440px` JPEG) or a lossless PNG `crop` region (`0–1000` coordinates), automatically black-masking password/secret input fields and supporting `ifChanged: true` to omit unchanged frames (0 image tokens).
 - `desktop_status` — Return screen bounds, pointer coordinates, platform, and allowed app/folder names for `open`.
 
 ### Chrome Browser Bridge (`browser_*`)
@@ -160,6 +179,8 @@ Try asking your connected coding agent:
 
 ## Safety Controls
 
+- **Automatic sensitive-field screenshot masking** — `desktop_screenshot`, post-action screenshots, and `llm_chat(includeScreenshot: true)` automatically detect password/API-key/OTP input bounds via native accessibility and paint opaque black masks before returning or forwarding images (enforced server-side; cannot be disabled by the model).
+- **Physical `Esc` emergency stop & `dryRun` preview** — pressing physical `Esc` once during execution (including mid-`wait`) immediately aborts the active action batch; double-pressing `Esc` (`Esc×2` within 600ms) cancels all in-flight calls and latches an emergency-stop gate requiring human confirmation before automation can resume. Both `desktop_act` and `desktop_click_control` support `dryRun: true` to preview target controls and policy risks without sending input.
 - **Human confirmation for high-risk actions** — typing into password/card/OTP fields, clicking pay/delete/transfer/send-style controls, dangerous key chords (`alt+f4`, `shift+delete`, `win+r`…), launching shells, or acting on `confirmDomains`. If your MCP client supports [elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation), GuiHand asks you directly; otherwise the tool returns `CONFIRMATION_REQUIRED` with a single-use token (5 min, bound to the exact arguments) that the agent may only replay after asking you.
 - **Scope policy** — optional `~/.guihand/policy.json` (or `GUIHAND_POLICY=<path>`). Only `http`/`https` URLs are ever opened; a malformed policy file makes the server refuse to start (fail closed).
 

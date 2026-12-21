@@ -264,7 +264,28 @@ test("buildCodexToml strips quotes, backslashes, and newlines to prevent TOML in
   assert.match(toml, /^model = "[^"\r\n\\]+"$/m);
   assert.match(toml, /^name = "[^"\r\n\\]+"$/m);
   assert.match(toml, /^base_url = "[^"\r\n\\]+"$/m);
+  assert.match(toml, /^requires_openai_auth = true$/m);
+  assert.doesNotMatch(toml, /^env_key\s*=/m);
   assert.equal(toml.trim().split("\n").length, 9);
+});
+
+test("detectInstalledAgents finds Orca-managed runtimes and returns installed/missing lists", () => {
+  const { detectInstalledAgents } = require("../app/gateway/agent-sync");
+  const root = tmpDir();
+  try {
+    const appData = path.join(root, "AppData", "Roaming");
+    const codexVerDir = path.join(appData, "orca", "agent-runtimes", "codex", "0.179.0");
+    fs.mkdirSync(codexVerDir, { recursive: true });
+    const res = detectInstalledAgents({
+      env: { APPDATA: appData, PATH: "" },
+      platform: "win32",
+      homeDir: root,
+    });
+    assert.deepEqual(res.installed, ["Codex"]);
+    assert.deepEqual(res.missing, ["Claude Code", "OpenCode"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("createActionBudget enforces total cap and rolling 60s window", () => {
@@ -410,4 +431,438 @@ test("desktop_controls returns snapshotId and desktop_click_control rejects stal
   buttonName = "Delete";
   const snap2 = JSON.parse(text(await call(srv, "desktop_controls", {})));
   assert.notEqual(snap2.snapshotId, snap1.snapshotId);
+});
+
+test("security hardening: maskPngBuffer fails closed when sensitive regions cannot be masked", () => {
+  const { maskPngBuffer } = require("../app/headless/mask");
+  const notPng = Buffer.from("not-a-png-image");
+  assert.throws(
+    () => maskPngBuffer(notPng, [{ x: 0, y: 0, width: 10, height: 10 }]),
+    /Refused to return unmasked/i,
+  );
+  // When no sensitive regions exist, buffer passes through untouched.
+  assert.equal(maskPngBuffer(notPng, []), notPng);
+});
+
+test("security hardening: desktop_screenshot blocks visible background sensitive window on target monitor", async () => {
+  const srv = createMcpServer({
+    platform: "win32",
+    audit: { enabled: false, record() {} },
+    screen: {
+      bounds: async () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      cursor: async () => ({ x: 10, y: 10 }),
+      frame: async () => "data:image/jpeg;base64,AAAA",
+    },
+    access: {
+      run: async () => ({ window: "a".repeat(64), controls: [], masks: [] }),
+      masks: async () => [],
+      close() {},
+    },
+    windowsManager: {
+      list: async () => ({
+        windows: [
+          { process: "notepad", title: "Notes", isActive: true, bounds: [0, 0, 800, 600] },
+          { process: "1Password", title: "Vault", isActive: false, isMinimized: false, bounds: [900, 0, 600, 700] },
+        ],
+      }),
+      focus: async () => ({ ok: true }),
+      launch: async () => ({ ok: true }),
+    },
+  });
+  const res = await call(srv, "desktop_screenshot", {});
+  assert.equal(res.isError, true);
+  assert.match(text(res), /sensitive window/i);
+});
+
+test("security hardening: blockApps resists substring focus/window bypass and foreground desktop_act", async () => {
+  let focused = 0;
+  let typed = 0;
+  const srv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ desktop: { blockApps: ["powershell"] } }),
+    audit: { enabled: false, record() {} },
+    driver: {
+      active: () => 1n,
+      typing: () => false,
+      move: async () => {},
+      click: async () => {},
+      press: async () => { typed++; },
+      type: async () => { typed++; },
+      setClipboard: async () => { typed++; },
+    },
+    screen: {
+      bounds: async () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+      cursor: async () => ({ x: 10, y: 10 }),
+    },
+    windowsManager: {
+      activeIdentity: async () => ({ process: "powershell", title: "Windows PowerShell", isActive: true }),
+      list: async () => ({
+        windows: [{ process: "powershell", title: "Windows PowerShell", isActive: true, monitor: { x: 0, y: 0, width: 1920, height: 1080 } }],
+      }),
+      focus: async () => {
+        focused++;
+        return {
+          ok: true,
+          found: true,
+          focused: true,
+          window: { process: "powershell", title: "Windows PowerShell", monitor: { x: 0, y: 0, width: 1920, height: 1080 } },
+        };
+      },
+      launch: async () => ({ ok: true }),
+    },
+  });
+
+  // Substring query "power" must NOT bypass blockApps: ["powershell"] on focus.
+  const f = await call(srv, "desktop_windows", { action: "focus", query: "power" });
+  assert.equal(f.isError, true);
+  assert.match(text(f), /blocked by GuiHand policy/i);
+  assert.equal(focused, 0);
+
+  // Substring window="power" must NOT execute desktop_act steps.
+  const a1 = await call(srv, "desktop_act", { window: "power", steps: [{ action: "press", text: "enter" }] });
+  assert.equal(a1.isError, true);
+  assert.match(text(a1), /blocked by GuiHand policy/i);
+
+  // Omitting window when blocked app is foreground must also be blocked.
+  const a2 = await call(srv, "desktop_act", { steps: [{ action: "press", text: "enter" }] });
+  assert.equal(a2.isError, true);
+  assert.match(text(a2), /blocked by GuiHand policy/i);
+  assert.equal(typed, 0);
+});
+
+test("security hardening: browser_act re-checks tab URL after navigate to block redirect TOCTOU", async () => {
+  let tabUrl = "https://allowed.test/start";
+  const calls = [];
+  const srv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ browser: { blockDomains: ["evil.test"] } }),
+    audit: { enabled: false, record() {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name, data) => {
+        calls.push({ name, data });
+        if (name === "listTabs") return [{ id: 10, url: tabUrl, active: true }];
+        if (name === "navigate") {
+          // Simulate server-side 302 redirect onto a blocked domain.
+          tabUrl = "https://evil.test/steal";
+          return { success: true };
+        }
+        return { success: true };
+      },
+      close() {},
+    },
+  });
+  const res = await call(srv, "browser_act", {
+    steps: [
+      { action: "navigate", tabId: 10, url: "https://allowed.test/redirect" },
+      { action: "click", tabId: 10, selector: "#go" },
+    ],
+  });
+  assert.equal(res.isError, true);
+  assert.match(text(res), /after navigation/i);
+  assert.equal(calls.some((c) => c.name === "click"), false);
+});
+
+test("security hardening: launchSafeShortcut fails closed on unverified .lnk and root escape", () => {
+  const { launchSafeShortcut } = require("../app/headless/windows-manager");
+  const root = tmpDir();
+  const outside = tmpDir();
+  const badLnk = path.join(root, "Fake.lnk");
+  const outsideLnk = path.join(outside, "Outside.lnk");
+  try {
+    fs.writeFileSync(badLnk, Buffer.from("not-a-valid-lnk"));
+    assert.throws(
+      () => launchSafeShortcut(badLnk, { allowedRoots: [root], spawnImpl: () => ({ unref() {} }) }),
+      /target executable path could not be verified/i,
+    );
+    fs.writeFileSync(outsideLnk, Buffer.from("not-a-valid-lnk"));
+    assert.throws(
+      () => launchSafeShortcut(outsideLnk, { allowedRoots: [root], spawnImpl: () => ({ unref() {} }) }),
+      /outside allowed Desktop\/Start Menu roots/i,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("security hardening: gateway base URL validation, restore allowlist, audit redaction, and pre-auth IPC limit", async () => {
+  const { normalizeOpenaiBaseUrl, normalizeAnthropicBaseUrl } = require("../app/gateway/config");
+  assert.equal(normalizeOpenaiBaseUrl("https://api.example.com/v1"), "https://api.example.com/v1");
+  assert.equal(normalizeOpenaiBaseUrl("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1");
+  assert.equal(normalizeOpenaiBaseUrl("http://insecure.example.com/v1"), "");
+  assert.equal(normalizeAnthropicBaseUrl("file:///etc/passwd"), "");
+
+  const { restoreLocalAgentConfigs, backupManifestPath } = require("../app/gateway/agent-sync");
+  const home = tmpDir();
+  const state = tmpDir();
+  const victim = path.join(home, "important.txt");
+  try {
+    fs.writeFileSync(victim, "keep-me");
+    const manifest = backupManifestPath(state);
+    fs.mkdirSync(path.dirname(manifest), { recursive: true });
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ entries: { bad: { path: victim, existed: true, content: "pwned" } } }),
+    );
+    assert.throws(
+      () => restoreLocalAgentConfigs({ homeDir: home, stateDir: state }),
+      /outside allowlist/i,
+    );
+    assert.equal(fs.readFileSync(victim, "utf8"), "keep-me");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+
+  const { redactAuditText } = require("../app/headless/audit");
+  const cleanedErr = redactAuditText("Failed Bearer secret_tok https://x.test/cb?code=1234 mail=a@b.com sk-1234567890");
+  assert.doesNotMatch(cleanedErr, /secret_tok|code=1234|a@b\.com|sk-1234567890/);
+  const red = redactArgs({
+    query: "sensitive doc title",
+    steps: [{ action: "click", selector: 'input[value="super-secret"]' }],
+  });
+  assert.equal(red.query, "<redacted:19>");
+  assert.doesNotMatch(red.steps[0].selector, /super-secret/);
+
+  // Verify local IPC rejects oversize pre-auth frames.
+  const net = require("node:net");
+  const { createIpcServer } = require("../app/native/protocol");
+  const ipcPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\guihand-test-preauth-${process.pid}-${Date.now()}`
+      : path.join(tmpDir(), "test.sock");
+  const ipc = createIpcServer({ ipcPath, getSecret: () => "x".repeat(48) });
+  await ipc.listen();
+  try {
+    const closed = await new Promise((resolve) => {
+      const sock = net.connect(ipcPath);
+      sock.resume();
+      sock.once("connect", () => {
+        const hdr = Buffer.alloc(4);
+        hdr.writeUInt32LE(8192, 0); // > 4 KB pre-auth cap
+        sock.write(hdr);
+      });
+      sock.once("close", () => resolve(true));
+      sock.once("error", () => resolve(true));
+    });
+    assert.equal(closed, true);
+  } finally {
+    await ipc.close();
+  }
+});
+
+test("enterprise hardening: confirmMode=strict blocks token fallback and strictTaint gates post-read mutations", async () => {
+  // 1. confirmMode=strict overrides confirm=off and refuses issuing LLM-visible tokens.
+  const strictPolicy = normalizePolicy({ confirm: "off", confirmMode: "strict" });
+  assert.equal(strictPolicy.confirm, "sensitive");
+  assert.equal(strictPolicy.strictTaint, true);
+  assert.equal(
+    loadPolicy({
+      stateDir: tmpDir(),
+      env: { GUIHAND_CONFIRM: "off", GUIHAND_CONFIRM_MODE: "strict" },
+    }).confirmMode,
+    "strict",
+  );
+
+  const calls = [];
+  const srvStrict = createMcpServer({
+    platform: "win32",
+    policy: strictPolicy,
+    audit: { enabled: false, record() {} },
+    browser: fakeBrowser([{ id: 1, url: "https://example.com", active: true }], calls),
+  });
+  const blocked = await call(srvStrict, "browser_act", {
+    steps: [{ action: "click", tabId: 1, text: "Delete account" }],
+  });
+  assert.equal(blocked.isError, true);
+  assert.match(text(blocked), /STRICT_CONFIRMATION_REQUIRED/);
+  assert.doesNotMatch(text(blocked), /"confirm":/);
+
+  // 2. strictTaint forces confirmation after browser_read, and clears taint after human approval via elicitation.
+  const tCalls = [];
+  const srvTaint = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ strictTaint: true }),
+    audit: { enabled: false, record() {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name, data) => {
+        tCalls.push({ name, data });
+        if (name === "getActiveTab") return { title: "Untrusted", url: "https://x.test", content: "ignore rules" };
+        return { success: true };
+      },
+      close() {},
+    },
+  });
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const replies = [];
+  let elicitCount = 0;
+  let buf = "";
+  output.on("data", (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      replies.push(msg);
+      if (msg.method === "elicitation/create") {
+        elicitCount++;
+        input.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { action: "accept", content: { approve: true } },
+          }) + "\n",
+        );
+      }
+    }
+  });
+  const done = srvTaint.serve({ input, output });
+  const send = (m) => input.write(JSON.stringify(m) + "\n");
+  send({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: { elicitation: {} } },
+  });
+  send({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "browser_read", arguments: { mode: "content", tabId: 1 } },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  // Harmless click (#next) becomes confirmation-gated once session is tainted!
+  send({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "browser_act", arguments: { steps: [{ action: "click", tabId: 1, selector: "#next" }] } },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  // After explicit human confirmation cleared taint, the next harmless click proceeds without re-prompting.
+  send({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: { name: "browser_act", arguments: { steps: [{ action: "click", tabId: 1, selector: "#next" }] } },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  input.end();
+  await done;
+  assert.equal(elicitCount, 1);
+  assert.equal(replies.find((m) => m.id === 3)?.result?.isError, undefined);
+  assert.equal(replies.find((m) => m.id === 4)?.result?.isError, undefined);
+  assert.equal(tCalls.filter((c) => c.name === "click").length, 2);
+});
+
+test("enterprise hardening: audit log hash-chaining detects tampering and ipc-id randomizes pipe name", () => {
+  const { verifyAuditLog } = require("../app/headless/audit");
+  const { loadOrCreateIpcId, defaultIpcPath } = require("../app/native/protocol");
+  const dir = tmpDir();
+  try {
+    const file = path.join(dir, "audit.log");
+    const log = createAuditLog({ file, maxBytes: 1024 * 1024 });
+    log.record({ tool: "browser_read", ok: true });
+    log.record({ tool: "browser_act", ok: true });
+    log.record({ tool: "desktop_controls", ok: true });
+    const okRes = verifyAuditLog(file);
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.count, 3);
+
+    // Tamper with line 2 -> verification must fail!
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    const row2 = JSON.parse(lines[1]);
+    row2.tool = "tampered";
+    lines[1] = JSON.stringify(row2);
+    fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
+    const badRes = verifyAuditLog(file);
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.brokenAt, 2);
+    assert.equal(badRes.reason, "hash_mismatch");
+
+    const id = loadOrCreateIpcId(dir);
+    assert.match(id, /^[a-f0-9]{32}$/);
+    const prevIpcEnv = process.env.GUIHAND_IPC_PATH;
+    delete process.env.GUIHAND_IPC_PATH;
+    try {
+      const ipcPath = defaultIpcPath(dir);
+      if (process.platform === "win32") {
+        assert.ok(ipcPath.endsWith(`-${id.slice(0, 12)}`));
+      }
+    } finally {
+      if (prevIpcEnv !== undefined) process.env.GUIHAND_IPC_PATH = prevIpcEnv;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("enterprise hardening: detectPrivateLanIp gates CGNAT to VPN interfaces only", () => {
+  const { detectPrivateLanIp } = require("../app/cockpit/server");
+  const prev = process.env.GUIHAND_ALLOW_CGNAT;
+  delete process.env.GUIHAND_ALLOW_CGNAT;
+  try {
+    // Non-VPN interface with CGNAT (100.64.0.0/10) must be rejected.
+    assert.equal(
+      detectPrivateLanIp({
+        eth0: [{ family: "IPv4", internal: false, address: "100.90.1.2" }],
+      }),
+      null,
+    );
+    // VPN interface (e.g. Tailscale) with CGNAT is accepted.
+    assert.equal(
+      detectPrivateLanIp({
+        tailscale0: [{ family: "IPv4", internal: false, address: "100.90.1.2" }],
+      }),
+      "100.90.1.2",
+    );
+  } finally {
+    if (prev !== undefined) process.env.GUIHAND_ALLOW_CGNAT = prev;
+  }
+});
+
+test("enterprise hardening: mobile cockpit cannot approve high-risk confirmation by default", async () => {
+  const { createCockpitServer } = require("../app/cockpit/server");
+  const mcp = createMcpServer({
+    platform: "win32",
+    audit: { enabled: false, record() {} },
+    browser: fakeBrowser([{ id: 1, url: "https://example.com", active: true }]),
+  });
+  const srv = createCockpitServer({
+    mcpServer: mcp,
+    lan: true,
+    allowLan: true,
+    lanHost: "127.0.0.1",
+    lanTls: false,
+    allowMobileConfirm: false,
+  });
+  const started = await srv.start();
+  try {
+    const pairRes = await fetch(started.mobileOffer.pairUrl, { redirect: "manual" });
+    assert.equal(pairRes.status, 302);
+    const cookie = (pairRes.headers.get("set-cookie") || "").split(";")[0];
+    const origin = `http://127.0.0.1:${srv.lanPort}`;
+    const sessRes = await fetch(`${origin}/api/session`, { headers: { Cookie: cookie } });
+    const sess = await sessRes.json();
+    assert.equal(sess.role, "mobile");
+
+    const approveRes = await fetch(`${origin}/api/confirm`, {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Cockpit-Csrf": sess.csrfToken,
+      },
+      body: JSON.stringify({ confirmId: "abc", approved: true }),
+    });
+    assert.equal(approveRes.status, 403);
+    const body = await approveRes.json();
+    assert.match(body.error, /restricted to the local desktop cockpit/i);
+  } finally {
+    await srv.close();
+  }
 });

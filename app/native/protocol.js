@@ -13,6 +13,10 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { writePrivateFileAtomic, assertNotSymlink } = require("../headless/fs-security");
+
+const IPC_ID_FILE = "ipc-id";
+const IPC_ID_RE = /^[a-f0-9]{16,64}$/;
 
 const NATIVE_HOST_NAME = "com.guihand.bridge";
 const EXTENSION_ID = "kepfjbkcdcgilloopieldieookkpmaon";
@@ -20,6 +24,8 @@ const PROTOCOL_VERSION = 1;
 // Chrome rejects messages larger than 1 MB sent from the host to the extension.
 const MAX_TO_EXTENSION_BYTES = 1024 * 1024;
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_PREAUTH_FRAME_BYTES = 4 * 1024;
+const MAX_IPC_CLIENTS = 16;
 const HANDSHAKE_TIMEOUT_MS = 3000;
 
 function encodeFrame(message) {
@@ -29,13 +35,14 @@ function encodeFrame(message) {
   return Buffer.concat([header, body]);
 }
 
-function createFrameDecoder(onMessage, { maxBytes = MAX_FRAME_BYTES } = {}) {
+function createFrameDecoder(onMessage, { maxBytes = MAX_FRAME_BYTES, getMaxBytes } = {}) {
   let buffer = Buffer.alloc(0);
   return function push(chunk) {
     buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
     while (buffer.length >= 4) {
+      const limit = typeof getMaxBytes === "function" ? getMaxBytes() : maxBytes;
       const len = buffer.readUInt32LE(0);
-      if (len > maxBytes) throw Error(`Frame too large (${len} bytes).`);
+      if (len > limit) throw Error(`Frame too large (${len} bytes).`);
       if (buffer.length < 4 + len) break;
       const body = buffer.subarray(4, 4 + len);
       buffer = buffer.subarray(4 + len);
@@ -54,16 +61,38 @@ function sanitizeName(value) {
   return String(value || "user").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64) || "user";
 }
 
+function readIpcId(dir) {
+  try {
+    const file = path.join(dir, IPC_ID_FILE);
+    assertNotSymlink(file);
+    const value = fs.readFileSync(file, "utf8").trim().toLowerCase();
+    return IPC_ID_RE.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadOrCreateIpcId(stateDir) {
+  const dir = stateDir || process.env.GUIHAND_STATE_DIR || path.join(os.homedir(), ".guihand");
+  const existing = readIpcId(dir);
+  if (existing) return existing;
+  const generated = crypto.randomBytes(16).toString("hex");
+  writePrivateFileAtomic(path.join(dir, IPC_ID_FILE), generated + "\n");
+  return generated;
+}
+
 function defaultIpcPath(stateDir) {
   if (process.env.GUIHAND_IPC_PATH) return process.env.GUIHAND_IPC_PATH;
+  const dir = stateDir || process.env.GUIHAND_STATE_DIR || path.join(os.homedir(), ".guihand");
   if (process.platform === "win32") {
     let user = "user";
     try {
       user = os.userInfo().username;
     } catch {}
-    return `\\\\.\\pipe\\guihand-bridge-${sanitizeName(user)}`;
+    const ipcId = readIpcId(dir);
+    const suffix = ipcId ? `-${ipcId.slice(0, 12)}` : "";
+    return `\\\\.\\pipe\\guihand-bridge-${sanitizeName(user)}${suffix}`;
   }
-  const dir = stateDir || path.join(os.homedir(), ".guihand");
   return path.join(dir, "bridge.sock");
 }
 
@@ -88,9 +117,22 @@ function nonce() {
 // ---------------------------------------------------------------------------
 function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger } = {}) {
   const clients = new Set();
+  let pendingCount = 0;
   const log = logger || (() => {});
 
   const server = net.createServer((socket) => {
+    if (clients.size + pendingCount >= MAX_IPC_CLIENTS) {
+      socket.destroy();
+      return;
+    }
+    pendingCount++;
+    let pendingReleased = false;
+    const releasePending = () => {
+      if (!pendingReleased) {
+        pendingReleased = true;
+        pendingCount = Math.max(0, pendingCount - 1);
+      }
+    };
     const serverNonce = nonce();
     let authed = false;
     const timer = setTimeout(() => {
@@ -116,6 +158,7 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
           return;
         }
         authed = true;
+        releasePending();
         clearTimeout(timer);
         clients.add(socket);
         if (onClientChange) onClientChange(clients.size);
@@ -134,7 +177,7 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
             (error) => send({ type: "response", id: msg.id, error: String(error?.message || error) }),
           );
       }
-    });
+    }, { getMaxBytes: () => (authed ? MAX_FRAME_BYTES : MAX_PREAUTH_FRAME_BYTES) });
 
     socket.on("data", (chunk) => {
       try {
@@ -146,6 +189,7 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
     socket.on("error", () => {});
     socket.on("close", () => {
       clearTimeout(timer);
+      releasePending();
       if (clients.delete(socket) && onClientChange) onClientChange(clients.size);
     });
     send({ type: "challenge", v: PROTOCOL_VERSION, nonce: serverNonce });
@@ -357,6 +401,8 @@ module.exports = {
   MAX_TO_EXTENSION_BYTES,
   encodeFrame,
   createFrameDecoder,
+  readIpcId,
+  loadOrCreateIpcId,
   defaultIpcPath,
   createIpcServer,
   connectIpc,

@@ -6,6 +6,11 @@ const fs = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { linux } = require("../linux");
+const {
+  sanitizePixelMasks,
+  scaleMasksToPixels,
+  maskPngBuffer,
+} = require("./mask");
 
 // A cancel stops the helper, so the files it writes can be removed.
 function run(file, args, signal) {
@@ -125,15 +130,23 @@ function x11(exec, env) {
         throw Error("Cannot read the X11 pointer.");
       return { x, y };
     },
-    async frame(signal) {
+    async frame(signal, _targetBounds, options) {
       const b = await bounds();
       const size = fit(b.width, b.height);
+      const masks = sanitizePixelMasks(options?.masks);
+      const filters = [
+        ...masks.map(
+          (m) =>
+            `drawbox=x=${m.x}:y=${m.y}:w=${m.width}:h=${m.height}:color=black:t=fill`,
+        ),
+        "scale=" + size.width + ":" + size.height,
+      ];
       // mjpeg q:v 5 is close to JPEG quality 78 in size and detail.
       return jpeg(
         await guard(exec, signal)("ffmpeg", [
           ...grab(b),
           "-vf",
-          "scale=" + size.width + ":" + size.height,
+          filters.join(","),
           "-q:v",
           "5",
           "-f",
@@ -142,11 +155,24 @@ function x11(exec, env) {
         ]),
       );
     },
-    async crop(arg, signal) {
+    async crop(arg, signal, _targetBounds, options) {
       const b = await bounds();
+      const masks = sanitizePixelMasks(options?.masks);
+      const vf = masks.length
+        ? [
+            "-vf",
+            masks
+              .map(
+                (m) =>
+                  `drawbox=x=${m.x}:y=${m.y}:w=${m.width}:h=${m.height}:color=black:t=fill`,
+              )
+              .join(","),
+          ]
+        : [];
       return png(
         await guard(exec, signal)("ffmpeg", [
           ...grab(region(arg, b.width, b.height)),
+          ...vf,
           "-c:v",
           "png",
           "-f",
@@ -174,9 +200,25 @@ function hyprland(exec, env) {
         ),
         /^0x[0-9a-f]+$/i,
       ),
-    async frame(signal) {
+    async frame(signal, _targetBounds, options) {
       const m = await driver.monitor();
       const scale = Math.min(1, 1440 / Math.max(m.width, m.height));
+      if (options?.masks?.length) {
+        const raw = Buffer.from(
+          await guard(exec, signal)("grim", [
+            "-o",
+            m.name,
+            "-s",
+            String(scale),
+            "-t",
+            "png",
+            "-l",
+            "1",
+            "-",
+          ]),
+        );
+        return png(maskPngBuffer(raw, options.masks));
+      }
       return jpeg(
         await guard(exec, signal)("grim", [
           "-o",
@@ -191,12 +233,12 @@ function hyprland(exec, env) {
         ]),
       );
     },
-    async crop(arg, signal) {
+    async crop(arg, signal, _targetBounds, options) {
       const m = await driver.monitor();
       const r = region(arg, m.width, m.height);
       const geometry =
         m.x + r.x + "," + (m.y + r.y) + " " + r.width + "x" + r.height;
-      return png(
+      const raw = Buffer.from(
         await guard(exec, signal)("grim", [
           "-g",
           geometry,
@@ -206,6 +248,9 @@ function hyprland(exec, env) {
           "1",
           "-",
         ]),
+      );
+      return png(
+        options?.masks?.length ? maskPngBuffer(raw, options.masks) : raw,
       );
     },
   };
@@ -273,7 +318,7 @@ function mac(exec, cg) {
       const { x, y } = cg.cursor();
       return { x: Math.round(x), y: Math.round(y) };
     },
-    frame: (signal) =>
+    frame: (signal, _targetBounds, options) =>
       scratch(async (file) => {
         await guard(exec, signal)("/usr/sbin/screencapture", [
           "-x",
@@ -282,7 +327,12 @@ function mac(exec, cg) {
           "png",
           file("s.png"),
         ]);
-        const { width, height } = pngSize(await fs.readFile(file("s.png")));
+        let raw = await fs.readFile(file("s.png"));
+        if (options?.masks?.length) {
+          raw = maskPngBuffer(raw, options.masks);
+          await fs.writeFile(file("s.png"), raw);
+        }
+        const { width, height } = pngSize(raw);
         const resize = Math.max(width, height) > 1440 ? ["-Z", "1440"] : [];
         await guard(exec, signal)("/usr/bin/sips", [
           "-s",
@@ -298,7 +348,7 @@ function mac(exec, cg) {
         ]);
         return jpeg(await fs.readFile(file("s.jpg")));
       }),
-    crop: (arg, signal) =>
+    crop: (arg, signal, _targetBounds, options) =>
       scratch(async (file) => {
         const b = await bounds();
         const r = region(arg, b.width, b.height);
@@ -311,7 +361,10 @@ function mac(exec, cg) {
           "png",
           file("c.png"),
         ]);
-        return png(await fs.readFile(file("c.png")));
+        const raw = await fs.readFile(file("c.png"));
+        return png(
+          options?.masks?.length ? maskPngBuffer(raw, options.masks) : raw,
+        );
       }),
   };
 }
@@ -385,8 +438,16 @@ function sanitizeBoundsRect(b) {
 }
 
 // Only finite numbers reach the script, never model text.
-function shot(kind, r, targetBounds) {
+function shot(kind, r, targetBounds, masks) {
   const customRect = sanitizeBoundsRect(targetBounds);
+  const cleanMasks = sanitizePixelMasks(masks);
+  const maskCmds = cleanMasks
+    .map(
+      (m) =>
+        `$g.FillRectangle([System.Drawing.Brushes]::Black,${m.x},${m.y},${m.width},${m.height})`,
+    )
+    .join("\n");
+  const maskLine = maskCmds ? maskCmds + "\n" : "";
   const screenExpr = customRect
     ? `New-Object System.Drawing.Rectangle(${customRect.x},${customRect.y},${customRect.width},${customRect.height})`
     : `[System.Windows.Forms.Screen]::PrimaryScreen.Bounds`;
@@ -407,7 +468,9 @@ $h=[math]::Max(1,[math]::Min($s.Height-$y,[math]::Floor($s.Height*${r.h}/1000)))
 $b=New-Object System.Drawing.Bitmap($w,$h)
 $g=[System.Drawing.Graphics]::FromImage($b)
 $g.CopyFromScreen($s.X+$x,$s.Y+$y,0,0,$b.Size)
-$b.Save($o,[System.Drawing.Imaging.ImageFormat]::Png)
+` +
+      maskLine +
+      `$b.Save($o,[System.Drawing.Imaging.ImageFormat]::Png)
 [Convert]::ToBase64String($o.ToArray())`
     );
   return (
@@ -415,7 +478,9 @@ $b.Save($o,[System.Drawing.Imaging.ImageFormat]::Png)
     `$b=New-Object System.Drawing.Bitmap($s.Width,$s.Height)
 $g=[System.Drawing.Graphics]::FromImage($b)
 $g.CopyFromScreen($s.X,$s.Y,0,0,$b.Size)
-$k=[math]::Min(1,1440/[math]::Max($s.Width,$s.Height))
+` +
+    maskLine +
+    `$k=[math]::Min(1,1440/[math]::Max($s.Width,$s.Height))
 $w=[math]::Max(1,[math]::Round($s.Width*$k))
 $h=[math]::Max(1,[math]::Round($s.Height*$k))
 $t=New-Object System.Drawing.Bitmap($w,$h)
@@ -431,9 +496,18 @@ $t.Save($o,$c,$p)
 }
 
 function windows(exec, win) {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const psExe = path.win32.join(
+    sysRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
   const powershell = async (script, signal) => {
     const out = String(
-      await guard(exec, signal)("powershell.exe", [
+      await guard(exec, signal)(psExe, [
+        "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-Command",
@@ -452,15 +526,25 @@ function windows(exec, win) {
       const { x, y } = win.cursor();
       return { x, y };
     },
-    frame: async (signal, targetBounds) =>
-      jpeg(await powershell(shot("frame", null, targetBounds), signal)),
-    async crop(arg, signal, targetBounds) {
+    frame: async (signal, targetBounds, options) =>
+      jpeg(
+        await powershell(
+          shot("frame", null, targetBounds, options?.masks),
+          signal,
+        ),
+      ),
+    async crop(arg, signal, targetBounds, options) {
       const r = {};
       for (const k of ["x", "y", "w", "h"]) {
         r[k] = Number(arg[k]);
         if (!Number.isFinite(r[k])) throw Error("Invalid crop region.");
       }
-      return png(await powershell(shot("crop", r, targetBounds), signal));
+      return png(
+        await powershell(
+          shot("crop", r, targetBounds, options?.masks),
+          signal,
+        ),
+      );
     },
   };
 }
@@ -480,4 +564,4 @@ function createScreen({
   throw Error("Screen capture is not supported on " + platform + ".");
 }
 
-module.exports = { createScreen, fit, region, run };
+module.exports = { createScreen, fit, region, run, shot, scaleMasksToPixels };

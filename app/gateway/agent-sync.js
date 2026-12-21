@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { defaultStateDir } = require("./config");
+const { writePrivateFileAtomic } = require("../headless/fs-security");
 
 function targetConfigPaths(homeDir = os.homedir()) {
   return {
@@ -39,11 +40,9 @@ function ensureBackup(pathsMap, stateDir) {
     }
   }
 
-  fs.mkdirSync(path.dirname(manifestFile), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(
+  writePrivateFileAtomic(
     manifestFile,
     JSON.stringify({ createdAt: Date.now(), entries }, null, 2),
-    { encoding: "utf8", mode: 0o600 },
   );
   return manifestFile;
 }
@@ -96,10 +95,74 @@ function buildCodexToml(config) {
     `[model_providers.${pKey}]`,
     `name = "${pName}"`,
     `base_url = "${baseUrl}"`,
-    `env_key = "OPENAI_API_KEY"`,
     `wire_api = "responses"`,
+    `requires_openai_auth = true`,
     "",
   ].join("\n");
+}
+
+function commandExistsInPath(cmd, env = process.env, platform = process.platform) {
+  const pathEnv = String(env.PATH || env.Path || "");
+  if (!pathEnv) return false;
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts =
+    platform === "win32"
+      ? [".exe", ".cmd", ".bat", ""]
+      : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        if (fs.existsSync(path.join(dir, `${cmd}${ext}`))) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+function orcaRuntimeDirExists(runtimeNames, env = process.env, platform = process.platform, homeDir = os.homedir()) {
+  const baseDirs = [];
+  if (platform === "win32") {
+    if (env.APPDATA) baseDirs.push(path.join(env.APPDATA, "orca", "agent-runtimes"));
+    if (env.LOCALAPPDATA) baseDirs.push(path.join(env.LOCALAPPDATA, "orca", "agent-runtimes"));
+  } else if (platform === "darwin") {
+    baseDirs.push(path.join(homeDir, "Library", "Application Support", "orca", "agent-runtimes"));
+  } else {
+    baseDirs.push(path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "orca", "agent-runtimes"));
+  }
+
+  for (const baseDir of baseDirs) {
+    for (const runtimeName of runtimeNames) {
+      const runtimeRoot = path.join(baseDir, runtimeName);
+      try {
+        if (!fs.existsSync(runtimeRoot)) continue;
+        const versions = fs.readdirSync(runtimeRoot);
+        if (versions.length > 0) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+function detectInstalledAgents({
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+} = {}) {
+  const defs = [
+    { label: "Codex", cmds: ["codex"], runtimes: ["codex"] },
+    { label: "Claude Code", cmds: ["claude"], runtimes: ["claude", "claude-code"] },
+    { label: "OpenCode", cmds: ["opencode", "opencode2"], runtimes: ["opencode", "opencode2"] },
+  ];
+  const installed = [];
+  const missing = [];
+  for (const def of defs) {
+    const found =
+      def.cmds.some((c) => commandExistsInPath(c, env, platform)) ||
+      orcaRuntimeDirExists(def.runtimes, env, platform, homeDir);
+    if (found) installed.push(def.label);
+    else missing.push(def.label);
+  }
+  return { installed, missing };
 }
 
 function syncLocalAgentConfigs(
@@ -202,14 +265,21 @@ function restoreLocalAgentConfigs({
   if (!fs.existsSync(manifestFile)) {
     return { ok: true, restored: false, message: "未找到历史备份，无需恢复。" };
   }
+  const allowedTargets = new Set(
+    Object.values(targetConfigPaths(homeDir)).map((p) => path.resolve(p).toLowerCase()),
+  );
   const parsed = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
   const entries = parsed?.entries || {};
   for (const item of Object.values(entries)) {
-    if (!item || !item.path) continue;
+    if (!item || typeof item.path !== "string" || !item.path) continue;
+    const resolvedPath = path.resolve(item.path);
+    if (!allowedTargets.has(resolvedPath.toLowerCase())) {
+      throw Error(`Refused to restore unexpected config path outside allowlist: ${item.path}`);
+    }
     if (item.existed && typeof item.content === "string") {
-      writeSafeFile(item.path, item.content);
-    } else if (!item.existed && fs.existsSync(item.path)) {
-      fs.unlinkSync(item.path);
+      writeSafeFile(resolvedPath, item.content);
+    } else if (!item.existed && fs.existsSync(resolvedPath)) {
+      fs.unlinkSync(resolvedPath);
     }
   }
   fs.unlinkSync(manifestFile);
@@ -227,6 +297,7 @@ module.exports = {
   targetConfigPaths,
   backupManifestPath,
   buildCodexToml,
+  detectInstalledAgents,
   syncLocalAgentConfigs,
   restoreLocalAgentConfigs,
   hasAgentBackup,

@@ -42,6 +42,11 @@ const windowButtons = new Map([
 ]);
 const fields = ["id", "role", "name", "x", "y", "width", "height"];
 const same = (a, b) => fields.every((key) => a[key] === b?.[key]);
+const sensitiveLabel = (value) =>
+  typeof value === "string" &&
+  /(?:password|passcode|passwd|secret|api[ _-]?key|private[ _-]?key|access[ _-]?token|auth[ _-]?token|bearer|verification[ _-]?code|security[ _-]?code|\botp\b|\bcvv\b|\bcvc\b|密码|口令|密钥|私钥|验证码|安全码)/iu.test(
+    value,
+  );
 
 function createAdapter(lib) {
   const bind = (prototype) => lib.func(prototype);
@@ -233,6 +238,15 @@ function createAdapter(lib) {
         );
       }
 
+      const masks = [];
+      function recordMask(el) {
+        if (masks.length >= 32) return;
+        const [parent, pos, size] = read(el, "AXWindow", "AXPosition", "AXSize");
+        if (pid(parent) !== owner || !equal(win, parent)) return;
+        const box = bounds(pos, size);
+        if (box && box.width >= 2 && box.height >= 2) masks.push(box);
+      }
+
       function inspect(el, enqueue) {
         if (pid(el) !== owner || timeout(el, 0.04)) return null;
         const [kind, sub, hidden, enabled] = read(
@@ -244,12 +258,31 @@ function createAdapter(lib) {
         );
         const role = string(kind),
           subrole = string(sub);
-        if (
-          flag(hidden) ||
-          flag(enabled) === false ||
-          subrole === "AXSecureTextField"
-        )
+        if (flag(hidden)) return null;
+        if (subrole === "AXSecureTextField") {
+          if (reading) recordMask(el);
           return null;
+        }
+        if (
+          reading &&
+          (role === "AXTextField" || role === "AXTextArea") &&
+          masks.length < 32
+        ) {
+          const [title, description, placeholder] = read(
+            el,
+            "AXTitle",
+            "AXDescription",
+            "AXPlaceholderValue",
+          );
+          if (
+            sensitiveLabel(string(title)) ||
+            sensitiveLabel(string(description)) ||
+            sensitiveLabel(string(placeholder))
+          ) {
+            recordMask(el);
+          }
+        }
+        if (flag(enabled) === false) return null;
         if (containers.has(role)) {
           enqueue?.(el);
           return null;
@@ -354,6 +387,7 @@ function createAdapter(lib) {
       return {
         window: id,
         controls: items.map(({ control }) => ({ ...control })),
+        masks,
       };
     } catch {
       return fail;

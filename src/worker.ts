@@ -80,7 +80,12 @@ const { fetchGatewayModels } = gatewayClientMod as {
   ) => Promise<{ ok: boolean; models: string[]; remoteCount: number }>
 }
 
-const { syncLocalAgentConfigs, restoreLocalAgentConfigs, hasAgentBackup } = agentSyncMod as {
+const {
+  syncLocalAgentConfigs,
+  restoreLocalAgentConfigs,
+  hasAgentBackup,
+  detectInstalledAgents
+} = agentSyncMod as {
   syncLocalAgentConfigs: (
     cfg: Record<string, unknown>,
     opts?: { homeDir?: string; stateDir?: string }
@@ -91,6 +96,7 @@ const { syncLocalAgentConfigs, restoreLocalAgentConfigs, hasAgentBackup } = agen
     message: string
   }
   hasAgentBackup: (opts?: { homeDir?: string; stateDir?: string }) => boolean
+  detectInstalledAgents: () => { installed: string[]; missing: string[] }
 }
 
 const STORAGE_KEY = 'gateway_state'
@@ -604,9 +610,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       const nextView = await persistAll({ ...stored, syncedAgents: true })
       const skippedNote =
         syncRes.skipped.length > 0 ? `（跳过：${syncRes.skipped.join('、')}）` : ''
+      const detectedNote = (() => {
+        if (stored.testHomeDir && stored.testStateDir) return ''
+        const { installed } = detectInstalledAgents()
+        if (installed.length === 0) {
+          return ' ⚠️ 未检测到本地 Codex / Claude Code / OpenCode CLI，请先在 Orca「设置 > 智能体」中安装至少一个后再新建对话。'
+        }
+        return `（已检测到本地智能体：${installed.join(' / ')}）`
+      })()
       return {
         ok: true,
-        message: `✅ 已将 ${resolved.providerName} (${resolved.model}) 同步至 ${syncRes.synced.join(' / ')} 默认配置，原配置已自动备份${skippedNote}。`,
+        message: `✅ 已将 ${resolved.providerName} (${resolved.model}) 同步至 ${syncRes.synced.join(' / ')} 默认配置，原配置已自动备份${skippedNote}。${detectedNote}`,
         state: nextView
       }
     } catch (err) {

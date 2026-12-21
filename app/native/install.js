@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { NATIVE_HOST_NAME, EXTENSION_ID } = require("./protocol");
+const { NATIVE_HOST_NAME, EXTENSION_ID, loadOrCreateIpcId } = require("./protocol");
 
 const HOST_SCRIPT = path.join(__dirname, "host.js");
 const ID_RE = /^[a-p]{32}$/;
@@ -53,13 +53,26 @@ function buildManifest(launcherPath, extensionIds) {
   };
 }
 
+function escapeCmdValue(value) {
+  return String(value).replace(/%/g, "%%").replace(/"/g, "");
+}
+
+function escapeShSingleQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function windowsRegExe() {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  return path.win32.join(sysRoot, "System32", "reg.exe");
+}
+
 function writeLauncher(dir, platform = process.platform) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (platform === "win32") {
     const file = path.join(dir, "guihand-native-host.cmd");
     fs.writeFileSync(
       file,
-      `@echo off\r\n"${process.execPath}" "${HOST_SCRIPT}" %*\r\n`,
+      `@echo off\r\n"${escapeCmdValue(process.execPath)}" "${escapeCmdValue(HOST_SCRIPT)}" %*\r\n`,
       "utf8",
     );
     return file;
@@ -67,7 +80,7 @@ function writeLauncher(dir, platform = process.platform) {
   const file = path.join(dir, "guihand-native-host.sh");
   fs.writeFileSync(
     file,
-    `#!/bin/sh\nexec "${process.execPath}" "${HOST_SCRIPT}" "$@"\n`,
+    `#!/bin/sh\nexec ${escapeShSingleQuote(process.execPath)} ${escapeShSingleQuote(HOST_SCRIPT)} "$@"\n`,
     { encoding: "utf8", mode: 0o755 },
   );
   fs.chmodSync(file, 0o755);
@@ -79,11 +92,16 @@ function installNativeHost({
   extensionIds,
   homeDir = os.homedir(),
   platform = process.platform,
-  regExec = (args) => execFileSync("reg", args, { stdio: "ignore", windowsHide: true }),
+  regExec = (args) => execFileSync(windowsRegExe(), args, { stdio: "ignore", windowsHide: true }),
 } = {}) {
   const ids = normalizeExtensionIds(extensionIds);
   const hostDir = path.join(stateDir, "native-host");
   const launcher = writeLauncher(hostDir, platform);
+  if (platform === "win32") {
+    try {
+      loadOrCreateIpcId(stateDir);
+    } catch {}
+  }
   const manifest = buildManifest(launcher, ids);
   const targets = [];
 
@@ -112,7 +130,7 @@ function uninstallNativeHost({
   stateDir = path.join(os.homedir(), ".guihand"),
   homeDir = os.homedir(),
   platform = process.platform,
-  regExec = (args) => execFileSync("reg", args, { stdio: "ignore", windowsHide: true }),
+  regExec = (args) => execFileSync(windowsRegExe(), args, { stdio: "ignore", windowsHide: true }),
 } = {}) {
   const removed = [];
   if (platform === "win32") {

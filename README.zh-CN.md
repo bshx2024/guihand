@@ -122,6 +122,25 @@ args = ["-y", "guihand"]
 
 ---
 
+## 四（可选）、一键唤起「实时语音 / 视觉座舱」（`--cockpit`）
+
+无需额外安装臃肿客户端或申请第二把密钥，直接复用上面已配置的模型网关与 `GuiHand` 安全底座：
+
+```bash
+# 本地源码根目录
+npm run cockpit
+
+# 或通过 npx / 全局命令一键弹出迷你独立小窗
+npx -y guihand --cockpit
+```
+
+- **两段式本地开口即打断（VAD）**：人声频段滤波（`300Hz–3400Hz`），`~140ms` 疑似开口软暂停（过滤敲键盘杂音后自动无缝恢复）、`≥300ms` 确认说话毫秒级打断旧动作并录入新指令；支持网关 `/v1/audio/transcriptions` 转写、浏览器辅助听写与底部文字输入三通道。
+- **观测锚定流式动作 + 双端穿透瞄准框**：逐行流式吐出指令，跨窗口切换强制锚定最新 `snapshotId` 防盲狙；Windows 桌面渲染鼠标全穿透、不抢焦点且**对截图自动隐身**（`WDA_EXCLUDEFROMCAPTURE`）的瞄准框，Chrome 网页内同步渲染 DOM 瞄准框。
+- **100% 走底层安全安检**：仅绑定本机回环随机端口 + 一次性启动票据置换 `HttpOnly; SameSite=Strict` 会话与 CSRF 令牌（绝不暴露 API Key）；遇高危操作自动弹出确认卡（支持点击或直接语音说“确认 / 取消”）。
+- **手机扫码无线语音遥控（`📱 手机` / `--lan`）*[实验性 / 已冻结]***：默认禁用并隐藏按钮（需显式设置 `GUIHAND_ALLOW_LAN=1` 才会显示 `📱 手机` 按钮或允许 `--lan`）。日常推荐直接使用 **Orca 桌面/手机端自带语音输入** 调用 GuiHand MCP 底座（零额外端口与证书弹窗）；该局域网扫码模式仅保留供同 Wi-Fi 离线实验使用（90 秒一次性 SVG 二维码、限 1 台手机在线、支持一键踢出并关端口）。
+
+---
+
 ## 五、常用指令示例
 
 配置完成后，你可以直接用自然语言让 Agent 完成操作：
@@ -158,9 +177,9 @@ args = ["-y", "guihand"]
 ### 桌面 GUI 操控（`desktop_*`）
 - `desktop_windows` — **零截图窗口与软件启动器**：列出所有显示器上的已打开窗口（自动脱敏标题中的密钥/隐私信息），原地聚焦任意窗口而不打乱多屏布局（支持 `moveToPrimary: true`），或安全启动桌面 / 开始菜单 `.lnk` 快捷方式（如 `豆包`、`微信`，自动拦截卸载程序）并在一次调用内返回其 UIA 控件树。
 - `desktop_controls` — 读取当前前台窗口在其所在显示器上的可见交互控件（`button`、`input`、`combobox`、`link`、`tab`、`radio`、`checkbox`、`menuitem`、`switch`，以及通过 `query` 或 `role="listitem"` 按需读取列表项），返回 `0–1000` 归一化坐标，零图像 Token 消耗且绝不回传输入框内已键入的文本。
-- `desktop_click_control` — 按 `index` 或唯一 `name` 触发控件：按钮支持原生 UIA 调用（`native: true`）且不移动物理鼠标；输入框等控件执行多屏坐标校验后点击。
-- `desktop_act` — 单次批量执行 1–8 步桌面动作（`open`、`move`、`click`、`double_click`、`right_click`、`scroll`、`press` 含 `f1`–`f12`、`type`、`paste` 原子 UTF-16 剪贴板粘贴、`wait` 自定义毫秒），支持显式 `window` 焦点锁定、跨屏坐标防漂移与人工接管保护。
-- `desktop_screenshot` — 截取主屏（`<= 1440px` JPEG）或无损 PNG 局部裁切区域（`crop`，`0–1000` 坐标）。
+- `desktop_click_control` — 按 `index` 或唯一 `name` 触发控件：按钮支持原生 UIA 调用（`native: true`）且不移动物理鼠标；输入框等控件执行多屏坐标校验后点击。支持 `dryRun: true` 预演与 `waitForChange: true` 自适应等待 UI 更新。
+- `desktop_act` — 单次批量执行 1–8 步桌面动作（`open`、`move`、`click`、`double_click`、`right_click`、`scroll`、`press` 含 `f1`–`f12`、`type`、`paste` 原子 UTF-16 剪贴板粘贴、`wait` 自定义毫秒），支持显式 `window` 焦点锁定、跨屏坐标防漂移、人工接管保护、`dryRun: true` 零副作用预演（返回坐标轨迹、命中控件与策略风险）以及 `waitForChange: true` 控件树变更等待。
+- `desktop_screenshot` — 截取活动/主屏（`<= 1440px` JPEG）或无损 PNG 局部裁切区域（`crop`，`0–1000` 坐标），自动对密码/密钥等敏感输入框涂黑遮罩，并支持 `ifChanged: true` 画面未变时跳过回传图像以节省 Token。
 - `desktop_status` — 返回屏幕边界、鼠标指针坐标、运行平台及 `open` 允许的应用/目录白名单。
 
 ### Chrome 浏览器桥接（`browser_*`）
@@ -176,6 +195,8 @@ args = ["-y", "guihand"]
 
 ## 安全护栏
 
+- **截图敏感字段自动遮罩**：`desktop_screenshot`、动作后截图以及 `llm_chat(includeScreenshot: true)` 会自动识别当前窗口内的密码框与密钥/验证码敏感输入框，在编码前以纯黑矩形遮罩（服务端强制开启，模型无法关闭）。
+- **物理 `Esc` 全局急停与 `dryRun` 预演**：动作执行期间（含 `wait` 等待中）单击物理 `Esc` 立即中止当前动作批次；600ms 内双击 `Esc`（`Esc×2`）立即取消所有在途请求并进入急停闭锁状态，后续任何写操作必须先经人工确认才可恢复。`desktop_act` 与 `desktop_click_control` 均支持 `dryRun: true` 预演落点控件与风险而不产生任何实际输入。
 - **高危操作人工确认**：向密码/卡号/验证码等字段输入、点击支付/删除/转账/发送类控件、危险组合键（`alt+f4`、`shift+delete`、`win+r` 等）、启动命令行工具，或在 `confirmDomains` 域名上操作时，均需确认。若 MCP 客户端支持 elicitation，GuiHand 会直接弹窗询问你；否则工具返回 `CONFIRMATION_REQUIRED` 和一次性令牌（5 分钟有效，绑定完全相同的参数），Agent 必须先征得你同意才能带令牌重试。
 - **范围策略**：可选的 `~/.guihand/policy.json`（或 `GUIHAND_POLICY=<路径>`）。只允许打开 `http`/`https` 网址；策略文件格式错误时服务拒绝启动（失败即关闭）。
 

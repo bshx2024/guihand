@@ -13,6 +13,8 @@ const {
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024 * 1024; // 32 MB for full-tab base64 screenshots
+const MAX_WS_PREAUTH_BYTES = 4 * 1024; // 4 KB before authentication handshake completes
+const MAX_WS_CLIENTS = 16;
 const MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_BRIDGE_HOST = "127.0.0.1";
 const DEFAULT_BRIDGE_PORT = 3010;
@@ -86,12 +88,16 @@ function encodeWsFrame(opcode, payloadBuffer = Buffer.alloc(0)) {
 
 function attachWsClient(socket, head, handlers) {
   let open = true;
+  let authed = false;
   let recv = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
   let fragments = [];
   let fragmentBytes = 0;
 
   const client = {
     role: null,
+    setAuthed() {
+      authed = true;
+    },
     get isOpen() {
       return open && !socket.destroyed && socket.writable;
     },
@@ -135,6 +141,7 @@ function attachWsClient(socket, head, handlers) {
       let len = b1 & 0x7f;
       let offset = 2;
 
+      const maxAllowed = authed ? MAX_WS_PAYLOAD_BYTES : MAX_WS_PREAUTH_BYTES;
       if (len === 126) {
         if (recv.length < 4) break;
         len = recv.readUInt16BE(2);
@@ -142,7 +149,7 @@ function attachWsClient(socket, head, handlers) {
       } else if (len === 127) {
         if (recv.length < 10) break;
         const bigLen = recv.readBigUInt64BE(2);
-        if (bigLen > BigInt(MAX_WS_PAYLOAD_BYTES)) {
+        if (bigLen > BigInt(maxAllowed)) {
           failProtocol();
           return;
         }
@@ -150,7 +157,7 @@ function attachWsClient(socket, head, handlers) {
         offset = 10;
       }
 
-      if (len > MAX_WS_PAYLOAD_BYTES) {
+      if (len > maxAllowed) {
         failProtocol();
         return;
       }
@@ -220,8 +227,9 @@ function attachWsClient(socket, head, handlers) {
 
   socket.on("data", (chunk) => {
     if (!open) return;
+    const maxBuf = (authed ? MAX_WS_PAYLOAD_BYTES : MAX_WS_PREAUTH_BYTES) + 64;
     recv = recv.length === 0 ? chunk : Buffer.concat([recv, chunk]);
-    if (recv.length > MAX_WS_PAYLOAD_BYTES + 64) {
+    if (recv.length > maxBuf) {
       failProtocol();
       return;
     }
@@ -310,6 +318,7 @@ function createBridgeServer({
   token,
 } = {}) {
   const clients = new Set();
+  let pendingWsCount = 0;
   const pendingRequests = new Map();
   const connectWaiters = new Set();
   const semaphore = createSemaphore(maxConcurrent);
@@ -588,8 +597,21 @@ function createBridgeServer({
       socket.unref();
     }
 
+    if (clients.size + pendingWsCount >= MAX_WS_CLIENTS) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    pendingWsCount++;
     let clientRef = null;
     let authed = false;
+    let pendingReleased = false;
+    const releasePendingSlot = () => {
+      if (!pendingReleased) {
+        pendingReleased = true;
+        pendingWsCount = Math.max(0, pendingWsCount - 1);
+      }
+    };
     // The socket is untrusted until it sends {type:"hello", token} with the
     // pairing token. Until then it can neither receive actions nor resolve them.
     const authTimer = setTimeout(() => {
@@ -612,6 +634,8 @@ function createBridgeServer({
             tokensEqual(getBridgeToken(), payload.token)
           ) {
             authed = true;
+            clientRef.setAuthed();
+            releasePendingSlot();
             clearTimeout(authTimer);
             clients.add(clientRef);
             clientRef.sendJson({ type: "auth_ok" });
@@ -640,6 +664,7 @@ function createBridgeServer({
       },
       onClose() {
         clearTimeout(authTimer);
+        releasePendingSlot();
         if (clientRef) clients.delete(clientRef);
         if (primaryClient === clientRef) {
           primaryClient = null;

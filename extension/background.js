@@ -456,10 +456,11 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 // --------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return false;
+  // 仅接受本扩展自身页面发出的内部消息
+  if (sender.id !== chrome.runtime.id) return false;
 
-  // 4.0 侧边栏请求立即重连本地 Bridge（仅接受本扩展页面）
+  // 4.0 侧边栏请求立即重连本地 Bridge
   if (message.type === 'GUIHAND_RECONNECT_BRIDGE') {
-    if (sender.id !== chrome.runtime.id) return false;
     connectNativeHost();
     connectBridgeWebSocket();
     sendResponse({ success: true });
@@ -780,13 +781,14 @@ const REMOTE_ACTIONS = new Set([
   'open_sidepanel', 'create_tab', 'close_tab', 'navigate', 'click', 'type',
   'screenshot', 'getElements', 'scroll', 'keypress', 'waitForElement',
   'waitForLoad', 'getActiveTab', 'getTabContent', 'listTabs', 'cleanup_context',
-  'keep_video_playing',
+  'keep_video_playing', 'highlight', 'clear_highlight',
 ]);
 const NO_TAB_ACTIONS = new Set(['open_sidepanel', 'listTabs', 'cleanup_context', 'create_tab']);
 const PROTECTED_HOSTS = ['chromewebstore.google.com', 'chrome.google.com'];
 
-function isSafeWebUrl(url) {
-  if (!url || url === 'about:blank') return true;
+function isSafeWebUrl(url, { allowEmpty = true } = {}) {
+  if (url === 'about:blank') return true;
+  if (!url) return allowEmpty;
   try {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
@@ -819,8 +821,8 @@ async function guardRemoteAction(action, data = {}) {
   const tabId = await resolveTabId(data.tabId);
   const tab = await chrome.tabs.get(tabId);
   const url = tab.pendingUrl || tab.url || '';
-  if (!isSafeWebUrl(url)) {
-    throw new Error(`GuiHand 扩展拒绝操作受保护页面 (${url.split('?')[0].slice(0, 80)})`);
+  if (!isSafeWebUrl(url, { allowEmpty: false })) {
+    throw new Error(`GuiHand 扩展拒绝操作受保护或无法验证 URL 的页面 (${url.split('?')[0].slice(0, 80)})`);
   }
 }
 
@@ -1220,6 +1222,118 @@ async function handleBackgroundAction(action, data = {}) {
   if (action === 'listTabs') {
     const tabs = await chrome.tabs.query({});
     return tabs.map(t => ({ id: t.id, title: t.title, url: t.url, groupId: t.groupId, active: t.active }));
+  }
+
+  // 6.13.5 网页内瞄准高亮覆盖层 (鼠标完全穿透 + 自动 TTL 消亡看门狗，绝不残留)
+  if (action === 'highlight') {
+    const targetTabId = await resolveTabId(data.tabId);
+    refreshTabWatchdog(targetTabId);
+    const selector = typeof data.selector === 'string' ? data.selector.slice(0, 300) : '';
+    const text = typeof data.text === 'string' ? data.text.slice(0, 120) : '';
+    const label = typeof data.label === 'string' ? data.label.slice(0, 80) : '';
+    const tone = data.tone === 'warn' || data.tone === 'ok' ? data.tone : 'target';
+    const ttlMs = Math.min(8000, Math.max(250, Number(data.ttlMs) || 1800));
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      args: [selector, text, label, tone, ttlMs],
+      func: (sel, needle, badgeLabel, toneKind, ttl) => {
+        const prev = document.getElementById('__guihand_cockpit_aim__');
+        if (prev) prev.remove();
+        if (window.__guihandCockpitAimTimer) {
+          clearTimeout(window.__guihandCockpitAimTimer);
+        }
+        let el = null;
+        if (sel) {
+          try { el = document.querySelector(sel); } catch {}
+        }
+        if (!el && needle) {
+          const low = needle.trim().toLowerCase();
+          const candidates = Array.from(
+            document.querySelectorAll('button, a, input, textarea, select, [role="button"], label, span')
+          );
+          el = candidates.find((node) => {
+            const r = node.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const txt = (node.innerText || node.value || node.getAttribute('aria-label') || '').trim().toLowerCase();
+            return txt === low || (low.length >= 2 && txt.includes(low));
+          }) || null;
+        }
+        if (!el) return { success: true, found: false };
+
+        let rect = el.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > window.innerHeight) {
+          try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
+          rect = el.getBoundingClientRect();
+        }
+        const color =
+          toneKind === 'warn' ? '#fbbf24' : toneKind === 'ok' ? '#34d399' : '#38bdf8';
+        const root = document.createElement('div');
+        root.id = '__guihand_cockpit_aim__';
+        const pad = 5;
+        Object.assign(root.style, {
+          position: 'fixed',
+          left: `${Math.max(0, Math.round(rect.left - pad))}px`,
+          top: `${Math.max(0, Math.round(rect.top - pad))}px`,
+          width: `${Math.max(12, Math.round(rect.width + pad * 2))}px`,
+          height: `${Math.max(12, Math.round(rect.height + pad * 2))}px`,
+          border: `2.5px solid ${color}`,
+          borderRadius: '8px',
+          boxShadow: `0 0 0 2px rgba(15,23,42,0.85), 0 0 18px ${color}66`,
+          pointerEvents: 'none',
+          zIndex: '2147483647',
+          boxSizing: 'border-box',
+        });
+        if (badgeLabel) {
+          const pill = document.createElement('div');
+          pill.textContent = badgeLabel;
+          Object.assign(pill.style, {
+            position: 'absolute',
+            left: '-2px',
+            top: rect.top > 30 ? '-27px' : `${Math.round(rect.height + pad * 2 + 4)}px`,
+            background: 'rgba(15, 23, 42, 0.94)',
+            color,
+            border: `1.5px solid ${color}`,
+            borderRadius: '6px',
+            padding: '2px 8px',
+            fontSize: '12px',
+            fontWeight: '600',
+            fontFamily: 'system-ui, -apple-system, sans-serif',
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+          });
+          root.appendChild(pill);
+        }
+        (document.documentElement || document.body).appendChild(root);
+        window.__guihandCockpitAimTimer = setTimeout(() => {
+          root.remove();
+        }, ttl);
+        return {
+          success: true,
+          found: true,
+          rect: {
+            x: Math.round(rect.left),
+            y: Math.round(rect.top),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+        };
+      },
+    });
+    return results && results[0] ? results[0].result : { success: true, found: false };
+  }
+
+  if (action === 'clear_highlight') {
+    const targetTabId = await resolveTabId(data.tabId);
+    await chrome.scripting.executeScript({
+      target: { tabId: targetTabId },
+      func: () => {
+        const prev = document.getElementById('__guihand_cockpit_aim__');
+        if (prev) prev.remove();
+        if (window.__guihandCockpitAimTimer) clearTimeout(window.__guihandCockpitAimTimer);
+        return { success: true };
+      },
+    }).catch(() => {});
+    return { success: true };
   }
 
   // 6.14 内存自愈与全局上下文清理

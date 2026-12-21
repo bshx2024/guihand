@@ -4,9 +4,92 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { setTimeout: sleep } = require("node:timers/promises");
+const { DANGEROUS_APPS_RE, checkApp } = require("./policy");
 
 const UNSAFE_SHORTCUT_RE =
   /(?:uninstall|uninst|卸载|删除|remove|cleaner|repair|修复)/iu;
+const LNK_CLSID = Buffer.from("0114020000000000c000000000000046", "hex");
+
+function readNullTerminated(buf, offset, maxEnd, unicode) {
+  if (offset < 0 || offset >= maxEnd) return "";
+  if (unicode) {
+    let end = offset;
+    while (end + 1 < maxEnd && (buf[end] !== 0 || buf[end + 1] !== 0)) end += 2;
+    return buf.subarray(offset, end).toString("utf16le").trim();
+  }
+  let end = offset;
+  while (end < maxEnd && buf[end] !== 0) end++;
+  return buf.subarray(offset, end).toString("latin1").trim();
+}
+
+function readLnkTargetInfo(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 76) return null;
+  if (buf.readUInt32LE(0) !== 0x4c) return null;
+  if (!buf.subarray(4, 20).equals(LNK_CLSID)) return null;
+  const flags = buf.readUInt32LE(20);
+  const isUnicode = (flags & 0x80) !== 0;
+  let pos = 76;
+  if (flags & 0x01) {
+    if (pos + 2 > buf.length) return null;
+    const idLen = buf.readUInt16LE(pos);
+    pos += 2 + idLen;
+  }
+  let targetPath = "";
+  if (flags & 0x02) {
+    if (pos + 12 > buf.length) return null;
+    const infoSize = buf.readUInt32LE(pos);
+    const infoEnd = pos + infoSize;
+    if (infoSize < 12 || infoEnd > buf.length) return null;
+    const headerSize = buf.readUInt32LE(pos + 4);
+    const infoFlags = buf.readUInt32LE(pos + 8);
+    if (infoFlags & 0x01) {
+      if (headerSize >= 0x24 && pos + 32 <= infoEnd) {
+        const uniOff = buf.readUInt32LE(pos + 28);
+        if (uniOff > 0) targetPath = readNullTerminated(buf, pos + uniOff, infoEnd, true);
+      }
+      if (!targetPath && pos + 20 <= infoEnd) {
+        const ansiOff = buf.readUInt32LE(pos + 16);
+        if (ansiOff > 0) targetPath = readNullTerminated(buf, pos + ansiOff, infoEnd, false);
+      }
+    }
+    pos = infoEnd;
+  }
+  let args = "";
+  for (const bit of [0x04, 0x08, 0x10, 0x20]) {
+    if (!(flags & bit)) continue;
+    if (pos + 2 > buf.length) break;
+    const count = buf.readUInt16LE(pos);
+    pos += 2;
+    const byteLen = count * (isUnicode ? 2 : 1);
+    if (pos + byteLen > buf.length) break;
+    if (bit === 0x20) {
+      args = buf.subarray(pos, pos + byteLen).toString(isUnicode ? "utf16le" : "latin1").trim();
+    }
+    pos += byteLen;
+  }
+  // Parse optional ExtraData blocks (e.g. EnvironmentVariableDataBlock 0xA0000001)
+  // when LinkInfo did not yield a local target path.
+  if (!targetPath) {
+    while (pos + 8 <= buf.length) {
+      const blockSize = buf.readUInt32LE(pos);
+      if (blockSize < 4 || pos + blockSize > buf.length) break;
+      const blockSig = buf.readUInt32LE(pos + 4);
+      if (blockSig === 0xa0000001 && blockSize >= 788) {
+        const uniEnv = readNullTerminated(buf, pos + 268, pos + 788, true);
+        const ansiEnv = readNullTerminated(buf, pos + 8, pos + 268, false);
+        targetPath = uniEnv || ansiEnv;
+        if (targetPath) break;
+      }
+      pos += blockSize;
+    }
+  }
+  return { targetPath, args };
+}
+
+function findActiveWindow(windows) {
+  if (!Array.isArray(windows)) return null;
+  return windows.find((w) => w && w.isActive === true) || null;
+}
 
 function redactWindowTitle(raw) {
   if (typeof raw !== "string") return "";
@@ -134,6 +217,7 @@ function scanShortcuts({
 // Constant PowerShell/.NET helper: reads JSON commands from stdin, never interpolates user strings.
 const WIN_ENUM_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -TypeDefinition @'
 using System;
@@ -141,6 +225,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 public sealed class WinItem {
   public long hwnd;
@@ -155,11 +240,22 @@ public sealed class WinItem {
   public bool isPrimaryMonitor;
 }
 
+public sealed class FocusResult {
+  public bool ok;
+  public string reason;
+  public string method;
+  public long actualHwnd;
+  public string actualProcess;
+  public string actualTitle;
+}
+
 public static class WinMgr {
   delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hWnd);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
   [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
@@ -176,10 +272,20 @@ public static class WinMgr {
   [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr hObject);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
   [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+  static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+  static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+  const uint SWP_NOSIZE = 0x0001;
+  const uint SWP_NOMOVE = 0x0002;
+  const uint SWP_NOZORDER = 0x0004;
+  const uint SWP_SHOWWINDOW = 0x0040;
 
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT { public int Left, Top, Right, Bottom; }
@@ -192,9 +298,53 @@ public static class WinMgr {
     public uint dwFlags;
   }
 
+  static string FastProcessName(int pid) {
+    IntPtr hp = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+    if (hp == IntPtr.Zero) return "";
+    try {
+      var sb = new StringBuilder(512);
+      int sz = sb.Capacity;
+      if (!QueryFullProcessImageNameW(hp, 0, sb, ref sz) || sz <= 0) return "";
+      string full = sb.ToString(0, sz);
+      int slash = full.LastIndexOf('\\');
+      string file = slash >= 0 ? full.Substring(slash + 1) : full;
+      return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        ? file.Substring(0, file.Length - 4)
+        : file;
+    } finally {
+      CloseHandle(hp);
+    }
+  }
+
+  static void FillActualForeground(FocusResult res) {
+    IntPtr curFg = GetForegroundWindow();
+    res.actualHwnd = curFg.ToInt64();
+    if (curFg == IntPtr.Zero) return;
+    int pid = 0;
+    GetWindowThreadProcessId(curFg, out pid);
+    if (pid > 0) res.actualProcess = FastProcessName(pid);
+    int len = GetWindowTextLengthW(curFg);
+    if (len > 0) {
+      var sb = new StringBuilder(Math.Min(len + 1, 256));
+      GetWindowTextW(curFg, sb, sb.Capacity);
+      res.actualTitle = sb.ToString().Trim();
+    }
+  }
+
+  static bool WaitForForeground(IntPtr hWnd, int maxWaitMs) {
+    int waited = 0;
+    while (waited <= maxWaitMs) {
+      if (GetForegroundWindow() == hWnd) return true;
+      Thread.Sleep(20);
+      waited += 20;
+    }
+    return GetForegroundWindow() == hWnd;
+  }
+
   public static List<WinItem> ListAll(int selfPid) {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
     var list = new List<WinItem>();
+    var procCache = new Dictionary<int, string>();
     IntPtr fg = GetForegroundWindow();
     EnumWindows((hWnd, lParam) => {
       if (!IsWindowVisible(hWnd)) return true;
@@ -218,10 +368,11 @@ public static class WinMgr {
       int h = r.Bottom - r.Top;
       if (!iconic && (w < 40 || h < 30)) return true;
 
-      string procName = "";
-      try {
-        using (var p = Process.GetProcessById(pid)) { procName = p.ProcessName; }
-      } catch {}
+      string procName;
+      if (!procCache.TryGetValue(pid, out procName)) {
+        procName = FastProcessName(pid);
+        procCache[pid] = procName;
+      }
 
       IntPtr hMon = MonitorFromWindow(hWnd, 2);
       var mi = new MONITORINFO();
@@ -267,12 +418,24 @@ public static class WinMgr {
     return list;
   }
 
-  public static bool FocusWindow(long hwndVal, bool moveToPrimary, int primaryW, int primaryH) {
+  public static FocusResult FocusWindow(long hwndVal, bool moveToPrimary, int primaryW, int primaryH) {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
+    var res = new FocusResult { ok = false, reason = "foreground_blocked", method = "none" };
     IntPtr hWnd = new IntPtr(hwndVal);
-    if (hWnd == IntPtr.Zero) return false;
+    if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) {
+      res.reason = "not_found";
+      FillActualForeground(res);
+      return res;
+    }
+    if (IsHungAppWindow(hWnd)) {
+      res.reason = "hung";
+      FillActualForeground(res);
+      return res;
+    }
+
     if (IsIconic(hWnd)) {
       ShowWindow(hWnd, 9 /* SW_RESTORE */);
+      Thread.Sleep(40);
     }
     if (moveToPrimary && primaryW > 0 && primaryH > 0) {
       RECT r;
@@ -281,43 +444,135 @@ public static class WinMgr {
         int h = Math.Min(Math.Max(300, r.Bottom - r.Top), primaryH - 80);
         int nx = Math.Max(20, (primaryW - w) / 2);
         int ny = Math.Max(20, (primaryH - h) / 2);
-        SetWindowPos(hWnd, IntPtr.Zero, nx, ny, w, h, 0x0004 /* SWP_NOZORDER */);
+        SetWindowPos(hWnd, IntPtr.Zero, nx, ny, w, h, SWP_NOZORDER);
       }
     }
-    IntPtr fg = GetForegroundWindow();
-    int fgPid;
-    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
-    uint curThread = GetCurrentThreadId();
-    bool attached = false;
-    if (fgThread != 0 && fgThread != curThread) {
-      attached = AttachThreadInput(curThread, fgThread, true);
+
+    // Tier 0: Already foreground — short-circuit with zero key/z-order side effects.
+    if (GetForegroundWindow() == hWnd) {
+      res.ok = true;
+      res.reason = "already_active";
+      res.method = "short_circuit";
+      FillActualForeground(res);
+      return res;
     }
+
+    // Tier 1: Direct SetForegroundWindow without Alt or TOPMOST flicker.
+    BringWindowToTop(hWnd);
+    SetForegroundWindow(hWnd);
+    if (WaitForForeground(hWnd, 100)) {
+      res.ok = true;
+      res.reason = "ok";
+      res.method = "direct";
+      FillActualForeground(res);
+      return res;
+    }
+
+    // Tier 2: AttachThreadInput to BOTH foreground and target window threads.
+    IntPtr fg = GetForegroundWindow();
+    int fgPid, targetPid;
+    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+    uint targetThread = GetWindowThreadProcessId(hWnd, out targetPid);
+    uint curThread = GetCurrentThreadId();
+    bool attachedFg = false;
+    bool attachedTarget = false;
     try {
+      if (fgThread != 0 && fgThread != curThread) attachedFg = AttachThreadInput(curThread, fgThread, true);
+      if (targetThread != 0 && targetThread != curThread && targetThread != fgThread) {
+        attachedTarget = AttachThreadInput(curThread, targetThread, true);
+      }
+      BringWindowToTop(hWnd);
+      SetForegroundWindow(hWnd);
+      if (WaitForForeground(hWnd, 120)) {
+        res.ok = true;
+        res.reason = "ok";
+        res.method = "attach_thread";
+        FillActualForeground(res);
+        return res;
+      }
+    } finally {
+      if (attachedTarget) AttachThreadInput(curThread, targetThread, false);
+      if (attachedFg) AttachThreadInput(curThread, fgThread, false);
+    }
+
+    // Tier 3 (fallback only): Paired Alt press+release to satisfy Windows foreground lock.
+    try {
+      keybd_event(0x12, 0, 0x0000, UIntPtr.Zero);
       keybd_event(0x12, 0, 0x0002, UIntPtr.Zero);
       SwitchToThisWindow(hWnd, true);
       BringWindowToTop(hWnd);
       SetForegroundWindow(hWnd);
-    } finally {
-      if (attached) AttachThreadInput(curThread, fgThread, false);
-    }
-    return GetForegroundWindow() == hWnd;
+      if (WaitForForeground(hWnd, 120)) {
+        res.ok = true;
+        res.reason = "ok";
+        res.method = "alt_unlock";
+        FillActualForeground(res);
+        return res;
+      }
+    } catch {}
+
+    // Tier 4 (last resort): Brief TOPMOST -> NOTOPMOST z-order nudge + SetForegroundWindow.
+    try {
+      SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      BringWindowToTop(hWnd);
+      SetForegroundWindow(hWnd);
+      if (WaitForForeground(hWnd, 120)) {
+        res.ok = true;
+        res.reason = "ok";
+        res.method = "topmost_nudge";
+        FillActualForeground(res);
+        return res;
+      }
+    } catch {}
+
+    res.ok = false;
+    res.reason = IsIconic(hWnd) ? "minimized" : "foreground_blocked";
+    FillActualForeground(res);
+    return res;
   }
 }
 '@
 
-$raw = [Console]::In.ReadLine()
-if ([string]::IsNullOrWhiteSpace($raw)) { exit 0 }
-$cmd = ConvertFrom-Json -InputObject $raw
-if ($cmd.op -eq 'list') {
-  $items = [WinMgr]::ListAll([int]$cmd.self)
-  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ windows = $items } -Depth 4 -Compress))
-} elseif ($cmd.op -eq 'focus') {
-  $ok = [WinMgr]::FocusWindow([long]$cmd.hwnd, [bool]$cmd.moveToPrimary, [int]$cmd.primaryW, [int]$cmd.primaryH)
-  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ ok = $ok } -Compress))
+while ($null -ne ($raw = [Console]::In.ReadLine())) {
+  if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+  try {
+    $cmd = ConvertFrom-Json -InputObject $raw
+    if ($cmd.op -eq 'list') {
+      $items = [WinMgr]::ListAll([int]$cmd.self)
+      [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ windows = $items } -Depth 4 -Compress))
+    } elseif ($cmd.op -eq 'focus') {
+      $fres = [WinMgr]::FocusWindow([long]$cmd.hwnd, [bool]$cmd.moveToPrimary, [int]$cmd.primaryW, [int]$cmd.primaryH)
+      [Console]::Out.WriteLine((ConvertTo-Json -InputObject $fres -Depth 3 -Compress))
+    } else {
+      [Console]::Out.WriteLine('{"ok":false,"error":"unknown_op"}')
+    }
+  } catch {
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ ok = $false; error = $_.Exception.Message } -Compress))
+  }
 }
 `;
 
-function runWinHelper(payload, { spawnImpl = spawn, signal } = {}) {
+function helperEnv() {
+  const { SystemRoot = "C:\\Windows", TEMP, TMP } = process.env;
+  const dir = path.join(SystemRoot, "System32", "WindowsPowerShell", "v1.0");
+  return {
+    SystemRoot,
+    WINDIR: SystemRoot,
+    TEMP,
+    TMP,
+    USERPROFILE: process.env.USERPROFILE,
+    APPDATA: process.env.APPDATA,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    ProgramData: process.env.ProgramData,
+    ProgramFiles: process.env.ProgramFiles,
+    ComSpec: path.join(SystemRoot, "System32", "cmd.exe"),
+    PATH: [path.join(SystemRoot, "System32"), SystemRoot, dir].join(";"),
+    PSModulePath: path.join(dir, "Modules"),
+  };
+}
+
+function runWinHelperOneShot(payload, { spawnImpl = spawn, signal } = {}) {
   const { SystemRoot = "C:\\Windows" } = process.env;
   const psExe = path.join(
     SystemRoot,
@@ -334,6 +589,7 @@ function runWinHelper(payload, { spawnImpl = spawn, signal } = {}) {
         shell: false,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
+        env: helperEnv(),
       },
     );
     let stdout = "";
@@ -353,6 +609,7 @@ function runWinHelper(payload, { spawnImpl = spawn, signal } = {}) {
       () => finish(Error("Window manager helper timed out.")),
       4000,
     );
+    timer.unref?.();
     if (signal) {
       if (signal.aborted) return onAbort();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -367,13 +624,172 @@ function runWinHelper(payload, { spawnImpl = spawn, signal } = {}) {
         );
       }
       try {
-        finish(null, JSON.parse(stdout.trim() || "{}"));
+        const firstLine = stdout.trim().split(/\r?\n/)[0] || "{}";
+        finish(null, JSON.parse(firstLine));
       } catch (err) {
         finish(Error(`Invalid JSON from window helper: ${err.message}`));
       }
     });
     child.stdin.end(JSON.stringify(payload) + "\n");
   });
+}
+
+function createPersistentWinHelper(spawnImpl = spawn) {
+  let daemon = null;
+  let chain = Promise.resolve();
+
+  function dispose() {
+    const current = daemon;
+    daemon = null;
+    if (!current) return;
+    current.dead = true;
+    if (current.waiter) {
+      const w = current.waiter;
+      current.waiter = null;
+      w.reject(Error("helper_closed"));
+    }
+    try {
+      current.child.stdin?.end();
+    } catch {}
+    try {
+      if (current.child.exitCode === null) current.child.kill();
+    } catch {}
+  }
+
+  function ensureDaemon() {
+    if (daemon && !daemon.dead && daemon.child.exitCode === null) return daemon;
+    const { SystemRoot = "C:\\Windows" } = process.env;
+    const dir = path.join(SystemRoot, "System32", "WindowsPowerShell", "v1.0");
+    const child = spawnImpl(
+      path.join(dir, "powershell.exe"),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WIN_ENUM_SCRIPT],
+      {
+        shell: false,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "ignore"],
+        cwd: dir,
+        env: helperEnv(),
+      },
+    );
+    const state = {
+      child,
+      buffer: "",
+      queue: [],
+      waiter: null,
+      dead: false,
+    };
+    const failDaemon = (err) => {
+      if (state.dead) return;
+      state.dead = true;
+      if (daemon === state) daemon = null;
+      if (state.waiter) {
+        const w = state.waiter;
+        state.waiter = null;
+        w.reject(err || Error("helper_closed"));
+      }
+      try {
+        if (child.exitCode === null) child.kill();
+      } catch {}
+    };
+    child.once("error", failDaemon);
+    child.once("close", () => failDaemon(Error("helper_closed")));
+    child.stdin.on("error", failDaemon);
+    child.stdout.on("error", failDaemon);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (state.dead) return;
+      state.buffer += chunk;
+      if (state.buffer.length > 512 * 1024) {
+        failDaemon(Error("Window helper output overflow."));
+        return;
+      }
+      let nl;
+      while ((nl = state.buffer.indexOf("\n")) >= 0) {
+        const raw = state.buffer.slice(0, nl).trim();
+        state.buffer = state.buffer.slice(nl + 1);
+        if (!raw) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (err) {
+          failDaemon(Error(`Invalid JSON from window helper: ${err.message}`));
+          return;
+        }
+        if (state.waiter) {
+          const w = state.waiter;
+          state.waiter = null;
+          w.resolve(parsed);
+        } else {
+          state.queue.push(parsed);
+        }
+      }
+    });
+    const setIdle = (idle) => {
+      if (idle) {
+        child.unref?.();
+        child.stdin?.unref?.();
+        child.stdout?.unref?.();
+      } else {
+        child.ref?.();
+        child.stdout?.ref?.();
+      }
+    };
+    setIdle(true);
+    state.setIdle = setIdle;
+    daemon = state;
+    return state;
+  }
+
+  function execOne(payload, signal) {
+    if (signal?.aborted) return Promise.reject(Error("Cancelled"));
+    let state;
+    try {
+      state = ensureDaemon();
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (err, val, killHelper = false) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (killHelper) dispose();
+        else state.setIdle?.(true);
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const onAbort = () => finish(Error("Cancelled"), undefined, true);
+      const timer = setTimeout(
+        () => finish(Error("Window manager helper timed out."), undefined, true),
+        4000,
+      );
+      timer.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      state.setIdle?.(false);
+      if (state.queue.length > 0) {
+        return finish(null, state.queue.shift(), false);
+      }
+      state.waiter = {
+        resolve: (val) => finish(null, val, false),
+        reject: (err) => finish(err, undefined, true),
+      };
+      try {
+        state.child.stdin.write(JSON.stringify(payload) + "\n");
+      } catch (err) {
+        finish(err, undefined, true);
+      }
+    });
+  }
+
+  function call(payload, signal) {
+    // Strictly serialize helper requests so parallel list/focus calls never interleave stdout.
+    const next = chain.then(() => execOne(payload, signal));
+    chain = next.catch(() => {});
+    return next;
+  }
+
+  return { call, dispose };
 }
 
 const DIALOG_ACTION_HINT =
@@ -463,14 +879,104 @@ function matchesWindowQuery(winItem, needle) {
   return safeTitle.includes(q) || proc.includes(q);
 }
 
-function launchSafeShortcut(lnkPath, { spawnImpl = spawn } = {}) {
+function focusMatchRank(winItem, needle) {
+  // Always prioritize blocking modal dialogs of the matched app (existing safety contract).
+  const dialogBias = winItem.isDialog ? 0 : 10;
+  const q = String(needle || "").trim().toLowerCase();
+  const proc = String(winItem.process || "").toLowerCase();
+  const safeTitle = redactWindowTitle(winItem.title).toLowerCase();
+  if (!q) return dialogBias + 9;
+  if (proc === q) return dialogBias + 0;
+  if (safeTitle === q) return dialogBias + 1;
+  if (proc.startsWith(q)) return dialogBias + 2;
+  if (safeTitle.startsWith(q)) return dialogBias + 3;
+  // Slightly prefer windows whose title is just a dirty-state variant like "*无标题 - 记事本".
+  if (safeTitle.replace(/^\*+\s*/, "") === q) return dialogBias + 1;
+  if (proc.includes(q)) return dialogBias + 4;
+  return dialogBias + 5;
+}
+
+function isPathInsideRoots(realPath, roots) {
+  const norm = path.resolve(realPath).toLowerCase();
+  for (const root of roots || []) {
+    if (!root) continue;
+    let realRoot;
+    try {
+      realRoot = fs.realpathSync(root);
+    } catch {
+      continue;
+    }
+    const base = path.resolve(realRoot).toLowerCase();
+    const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+    if (norm === base || norm.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+const DANGEROUS_LNK_ARGS_RE =
+  /(?:^|\s)(?:cmd|powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32)(?:\.exe)?(?:\s|$)|(?:\s|^)(?:-enc|-encodedcommand|\/c\s+|\/k\s+)/i;
+
+function launchSafeShortcut(
+  lnkPath,
+  { spawnImpl = spawn, policy, allowedRoots = defaultShortcutRoots() } = {},
+) {
   const real = fs.realpathSync(lnkPath);
   if (!real.toLowerCase().endsWith(".lnk")) {
-    throw Error("Refused to launch non-.lnk target.");
+    throw Object.assign(Error("Refused to launch non-.lnk target."), { policyBlocked: true });
+  }
+  if (Array.isArray(allowedRoots) && allowedRoots.length > 0 && !isPathInsideRoots(real, allowedRoots)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${path.basename(real)}" outside allowed Desktop/Start Menu roots.`),
+      { policyBlocked: true },
+    );
   }
   const base = path.basename(real, ".lnk");
   if (!isSafeShortcutName(base, path.basename(path.dirname(real)))) {
-    throw Error(`Refused unsafe shortcut "${base}".`);
+    throw Object.assign(Error(`Refused unsafe shortcut "${base}".`), { policyBlocked: true });
+  }
+  let info = null;
+  try {
+    const lnkBuf = fs.readFileSync(real);
+    info = readLnkTargetInfo(lnkBuf);
+  } catch (err) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": unable to read target metadata (${err.message}).`),
+      { policyBlocked: true },
+    );
+  }
+  if (!info || !info.targetPath) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": target executable path could not be verified.`),
+      { policyBlocked: true },
+    );
+  }
+  const targetExe = path.win32.basename(info.targetPath);
+  const targetStem = targetExe.replace(/\.exe$/i, "");
+  if (DANGEROUS_APPS_RE.test(targetExe) || DANGEROUS_APPS_RE.test(targetStem)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}" pointing to restricted executable "${targetExe}".`),
+      { policyBlocked: true },
+    );
+  }
+  if (info.args && DANGEROUS_LNK_ARGS_RE.test(info.args)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}" with restricted launch arguments.`),
+      { policyBlocked: true },
+    );
+  }
+  if (policy) {
+    const verdictTarget = checkApp(policy, targetStem);
+    const verdictName = checkApp(policy, base);
+    if (!verdictTarget.allowed) {
+      throw Object.assign(Error(`Blocked by GuiHand policy: ${verdictTarget.reason}`), {
+        policyBlocked: true,
+      });
+    }
+    if (!verdictName.allowed) {
+      throw Object.assign(Error(`Blocked by GuiHand policy: ${verdictName.reason}`), {
+        policyBlocked: true,
+      });
+    }
   }
   const { SystemRoot = "C:\\Windows" } = process.env;
   const explorer = path.join(SystemRoot, "explorer.exe");
@@ -489,15 +995,39 @@ function createWindowsManager({
   shortcutRoots,
   delay = sleep,
 } = {}) {
+  // Use a persistent PowerShell daemon for the real Windows spawn (reduces 600-2000ms -> <30ms);
+  // keep one-shot mode when a custom fake spawnImpl is injected in unit tests.
+  const usePersistent = platform === "win32" && spawnImpl === spawn;
+  const persistentHelper = usePersistent ? createPersistentWinHelper(spawnImpl) : null;
+
+  function runHelper(payload, signal) {
+    if (persistentHelper) return persistentHelper.call(payload, signal);
+    return runWinHelperOneShot(payload, { spawnImpl, signal });
+  }
+
+  function dispose() {
+    persistentHelper?.dispose();
+  }
+
   async function rawList(signal) {
     if (platform !== "win32") {
       throw Error("desktop_windows is currently supported on Windows (win32).");
     }
-    const res = await runWinHelper(
-      { op: "list", self: process.pid },
-      { spawnImpl, signal },
-    );
+    const res = await runHelper({ op: "list", self: process.pid }, signal);
     return Array.isArray(res?.windows) ? res.windows : [];
+  }
+
+  async function activeIdentity(signal) {
+    const raw = await rawList(signal);
+    const active = findActiveWindow(raw);
+    if (!active) return null;
+    return {
+      pid: Number.isInteger(active.pid) ? active.pid : null,
+      hwnd: Number.isFinite(active.hwnd) ? active.hwnd : null,
+      process: active.process || "unknown",
+      title: redactWindowTitle(active.title),
+      isActive: true,
+    };
   }
 
   async function list({ query = "", includeApps = false, signal } = {}) {
@@ -526,27 +1056,47 @@ function createWindowsManager({
     return result;
   }
 
+  function formatActualForeground(focusRes) {
+    if (!focusRes || (!focusRes.actualProcess && !focusRes.actualTitle)) return null;
+    return {
+      process: focusRes.actualProcess || "unknown",
+      title: redactWindowTitle(focusRes.actualTitle || ""),
+    };
+  }
+
   async function focus({
     query,
+    hwnd,
     moveToPrimary = false,
     primaryBounds = { width: 1920, height: 1080 },
     signal,
   } = {}) {
     const q = String(query || "").trim();
-    if (!q) throw Error("Pass query (window title or process name) to focus.");
+    const targetHwnd = Number.isInteger(hwnd) && hwnd > 0 ? hwnd : null;
+    if (!q && !targetHwnd) {
+      throw Error("Pass query (window title or process name) to focus.");
+    }
     const raw = await rawList(signal);
-    const candidates = raw.filter((w) => matchesWindowQuery(w, q));
-    // If the matched app currently has a modal/owned dialog open, focus that dialog first.
-    const target = candidates.find((w) => w.isDialog) || candidates[0];
+    let target = null;
+    if (targetHwnd) {
+      target = raw.find((w) => w.hwnd === targetHwnd) || null;
+    }
+    if (!target && q) {
+      const candidates = raw
+        .filter((w) => matchesWindowQuery(w, q))
+        .sort((a, b) => focusMatchRank(a, q) - focusMatchRank(b, q));
+      target = candidates[0] || null;
+    }
     if (!target) {
       return {
         ok: false,
         found: false,
-        query: q,
+        focused: false,
+        query: q || String(targetHwnd),
         hint: "No visible window matched (may be starting, in tray, or cloaked on another desktop). Retry briefly or use action='launch' / list with query.",
       };
     }
-    const focusRes = await runWinHelper(
+    const focusRes = await runHelper(
       {
         op: "focus",
         hwnd: target.hwnd,
@@ -554,18 +1104,33 @@ function createWindowsManager({
         primaryW: primaryBounds.width || 1920,
         primaryH: primaryBounds.height || 1080,
       },
-      { spawnImpl, signal },
+      signal,
     );
-    await delay(120);
-    const refreshed = await rawList(signal);
-    const updated =
-      refreshed.find((w) => w.hwnd === target.hwnd) || target;
+    const didFocus = Boolean(focusRes?.ok);
+    let updated = target;
+    if (didFocus && (moveToPrimary || !target.isActive)) {
+      await delay(60);
+      const refreshed = await rawList(signal);
+      updated = refreshed.find((w) => w.hwnd === target.hwnd) || target;
+    }
+    const pubWin = formatPublicWindow(updated, 0);
+    if (!didFocus) {
+      return {
+        ok: false,
+        found: true,
+        focused: false,
+        reason: focusRes?.reason || "foreground_blocked",
+        actualForeground: formatActualForeground(focusRes),
+        movedToPrimary: Boolean(moveToPrimary),
+        window: pubWin,
+      };
+    }
     return {
       ok: true,
       found: true,
-      focused: Boolean(focusRes?.ok),
+      focused: true,
       movedToPrimary: Boolean(moveToPrimary),
-      window: formatPublicWindow(updated, 0),
+      window: pubWin,
     };
   }
 
@@ -574,6 +1139,7 @@ function createWindowsManager({
     moveToPrimary = false,
     forceLaunch = false,
     primaryBounds = { width: 1920, height: 1080 },
+    policy,
     signal,
   } = {}) {
     const q = String(query || "").trim();
@@ -607,7 +1173,11 @@ function createWindowsManager({
 
     const chosen = shortcuts[0];
     const beforeHwnds = new Set((await rawList(signal)).map((w) => w.hwnd));
-    launchSafeShortcut(chosen.lnkPath, { spawnImpl });
+    launchSafeShortcut(chosen.lnkPath, {
+      spawnImpl,
+      policy,
+      allowedRoots: shortcutRoots || defaultShortcutRoots(),
+    });
 
     // Poll up to ~2.4s for the newly launched window to appear.
     let appeared = null;
@@ -625,7 +1195,7 @@ function createWindowsManager({
     }
 
     if (appeared && moveToPrimary && !appeared.isPrimaryMonitor) {
-      await runWinHelper(
+      await runHelper(
         {
           op: "focus",
           hwnd: appeared.hwnd,
@@ -633,7 +1203,7 @@ function createWindowsManager({
           primaryW: primaryBounds.width || 1920,
           primaryH: primaryBounds.height || 1080,
         },
-        { spawnImpl, signal },
+        signal,
       );
       await delay(120);
       const refreshed = await rawList(signal);
@@ -650,13 +1220,16 @@ function createWindowsManager({
     };
   }
 
-  return { list, focus, launch };
+  return { list, activeIdentity, focus, launch, dispose, close: dispose };
 }
 
 module.exports = {
   redactWindowTitle,
   sanitizeDialogText,
   isSafeShortcutName,
+  readLnkTargetInfo,
+  findActiveWindow,
   scanShortcuts,
+  launchSafeShortcut,
   createWindowsManager,
 };

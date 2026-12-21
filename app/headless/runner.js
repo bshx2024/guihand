@@ -24,6 +24,16 @@ function toScreen(bounds, { x, y }) {
   };
 }
 
+function parseWaitMs(step) {
+  const parsedMs =
+    typeof step.ms === "number" && Number.isFinite(step.ms)
+      ? step.ms
+      : typeof step.text === "string" && /^\d+$/.test(step.text.trim())
+        ? Number(step.text.trim())
+        : 400;
+  return Math.min(5000, Math.max(50, Math.round(parsedMs)));
+}
+
 // Rejects the whole batch before any input.
 function supported(steps) {
   validate(steps);
@@ -65,8 +75,14 @@ function createRunner({
 
   async function execute(steps, signal, verify = async () => {}, geometry) {
     let step, keyTarget;
+    const abortError = () => {
+      const reason = signal?.reason;
+      if (reason instanceof Error) return reason;
+      if (typeof reason === "string" && reason) return Error(reason);
+      return Error("Cancelled");
+    };
     const cancelled = () => {
-      if (signal?.aborted) throw Error("Cancelled");
+      if (signal?.aborted) throw abortError();
     };
     // A cancel can land during any await, so check right before every input.
     // verify() can take a while, so look at the pointer again after it.
@@ -96,9 +112,24 @@ function createRunner({
       cancelled();
       return point;
     };
-    const pause = async (ms) => {
-      await delay(ms);
+    const pause = (ms) => {
       cancelled();
+      if (!signal) return delay(ms);
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        Promise.resolve(delay(ms)).then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            if (signal.aborted) reject(abortError());
+            else resolve();
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
     };
     // A bound batch moves in the geometry its targets were checked against.
     const bounds = geometry ?? (await screen.bounds());
@@ -135,14 +166,7 @@ function createRunner({
         continue;
       }
       if (a === "wait") {
-        const parsedMs =
-          typeof s.ms === "number" && Number.isFinite(s.ms)
-            ? s.ms
-            : typeof s.text === "string" && /^\d+$/.test(s.text.trim())
-              ? Number(s.text.trim())
-              : 400;
-        const waitMs = Math.min(5000, Math.max(50, Math.round(parsedMs)));
-        await pause(waitMs);
+        await pause(parseWaitMs(s));
         continue;
       }
       if (s.x != null && (a === "move" || pointerInput)) {
@@ -216,9 +240,52 @@ function createRunner({
     return "";
   }
 
+  async function plan(steps, { bounds, cursor } = {}) {
+    const cloned = Array.isArray(steps)
+      ? steps.map((s) => (s && typeof s === "object" ? { ...s } : s))
+      : steps;
+    supported(cloned);
+    const targetBounds = bounds ?? (await screen.bounds());
+    const startCursor = cursor ?? (await screen.cursor());
+    let virtualCursor = { ...startCursor };
+    const planned = cloned.map((s, idx) => {
+      const a = s.action;
+      const entry = { step: idx + 1, action: a };
+      if (a === "open") {
+        entry.app = s.text;
+      } else if (a === "wait") {
+        entry.waitMs = parseWaitMs(s);
+      } else if (a === "press") {
+        entry.shortcut = s.text;
+      } else if (a === "type" || a === "paste") {
+        entry.textLength = [...String(s.text || "")].length;
+      } else if (marks.includes(a)) {
+        entry.normalized = { x: s.x, y: s.y };
+        if (s.w != null) entry.size = { w: s.w, h: s.h };
+      } else {
+        const pointerInput = a.includes("click") || a === "scroll";
+        if (s.x != null && (a === "move" || pointerInput)) {
+          virtualCursor = toScreen(targetBounds, s);
+          entry.normalized = { x: s.x, y: s.y };
+        }
+        entry.screenPoint = { ...virtualCursor };
+        if (a === "scroll") entry.dy = s.dy;
+      }
+      return entry;
+    });
+    return {
+      dryRun: true,
+      monitor: targetBounds,
+      startCursor,
+      endCursor: virtualCursor,
+      steps: planned,
+    };
+  }
+
   // verify(step, method) runs before every input and throws to stop the batch.
   // `bounds` is the geometry verify() checks the display against.
-  async function act(steps, { signal, verify, bounds } = {}) {
+  async function act(steps, { signal, verify, bounds, dryRun = false } = {}) {
+    if (dryRun) return plan(steps, { bounds });
     supported(steps);
     if (busy) throw Error("Paused · Another action is pending.");
     busy = true;
@@ -229,7 +296,7 @@ function createRunner({
     }
   }
 
-  return { act };
+  return { act, plan };
 }
 
-module.exports = { createRunner, supported, toScreen };
+module.exports = { createRunner, supported, toScreen, parseWaitMs };

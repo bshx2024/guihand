@@ -33,6 +33,26 @@ function detach(file, args, run = spawn) {
   });
 }
 
+function resolveWindowsTarget(target, env = process.env) {
+  const lower = target.toLowerCase();
+  const sysRoot = env.SystemRoot || "C:\\Windows";
+  if (lower === "explorer.exe") {
+    return path.win32.join(sysRoot, "explorer.exe");
+  }
+  if (lower === "calc.exe" || lower === "notepad.exe") {
+    return path.win32.join(sysRoot, "System32", target);
+  }
+  if (lower === "chrome.exe") {
+    const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA].filter(Boolean);
+    for (const root of roots) {
+      const candidate = path.win32.join(root, "Google", "Chrome", "Application", "chrome.exe");
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    throw Error("Could not find Google Chrome in standard installation paths.");
+  }
+  return target;
+}
+
 function createOpen({
   platform = process.platform,
   driver,
@@ -42,7 +62,10 @@ function createOpen({
   openApp = openWindowsApp,
 } = {}) {
   const mac = platform === "darwin";
-  const launcher = launchers[platform] || "xdg-open";
+  const launcher =
+    platform === "win32"
+      ? path.win32.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe")
+      : launchers[platform] || "xdg-open";
   return async function open(name) {
     if (folders.includes(name)) {
       const dir = path.join(home, folderNames[name]);
@@ -57,10 +80,10 @@ function createOpen({
     if (platform === "win32" && windowsApps.includes(name))
       return openApp(name);
     if (!Object.hasOwn(programs, name)) throw Error("Unsupported app");
-    if (platform === "linux") return driver.launch(name);
     const target = programs[name][mac ? 0 : 1];
+    if (platform === "linux") return driver.launch(name);
     if (mac) await exec(launcher, ["-a", target]);
-    else if (target.endsWith(".exe")) await detach(target, [], run);
+    else if (target.endsWith(".exe")) await detach(resolveWindowsTarget(target), [], run);
     else await detach(launcher, [target], run);
   };
 }

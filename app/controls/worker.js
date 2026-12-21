@@ -1,23 +1,92 @@
-// AX calls can block on an unresponsive application. Keep them off the UI
-// thread, and retain native references only for the current observation.
-const { parentPort } = require("node:worker_threads");
-const adapter = require("./mac");
-parentPort.on("message", async ({ method, target, aborted }) => {
-  if (method === "close") {
+// Accessibility calls (AX / UIA / AT-SPI) can block on unresponsive apps.
+// Run every platform adapter inside an isolated worker thread and bridge
+// takeover checks back to the main thread.
+const path = require("node:path");
+const { parentPort, workerData } = require("node:worker_threads");
+
+const spec = workerData?.adapter || "mac";
+const resolved =
+  spec === "mac" || spec === "windows" || spec === "linux"
+    ? path.join(__dirname, spec)
+    : spec;
+const adapter = require(resolved);
+
+const pendingChecks = new Map();
+const activeControllers = new Map();
+
+parentPort.on("message", async (msg) => {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "checkResult") {
+    const waiter = pendingChecks.get(msg.id);
+    if (waiter) {
+      pendingChecks.delete(msg.id);
+      waiter(Boolean(msg.ok));
+    }
+    return;
+  }
+  if (msg.type === "abort") {
+    activeControllers.get(msg.id)?.abort();
+    const waiter = pendingChecks.get(msg.id);
+    if (waiter) {
+      pendingChecks.delete(msg.id);
+      waiter(false);
+    }
+    return;
+  }
+  if (msg.method === "close") {
+    for (const ctrl of activeControllers.values()) ctrl.abort();
+    activeControllers.clear();
+    for (const waiter of pendingChecks.values()) waiter(false);
+    pendingChecks.clear();
     adapter.dispose?.();
     parentPort.close();
     return;
   }
+  const { id, method, target, aborted } = msg;
+  const fail =
+    method === "snapshot" || method === "readText" || method === "focused"
+      ? null
+      : false;
+  const controller = new AbortController();
+  activeControllers.set(id, controller);
   try {
     const signal = {
       get aborted() {
-        return Atomics.load(aborted, 0) !== 0;
+        return (
+          controller.signal.aborted ||
+          Boolean(aborted && Atomics.load(aborted, 0) !== 0)
+        );
       },
+      addEventListener: (...args) =>
+        controller.signal.addEventListener(...args),
+      removeEventListener: (...args) =>
+        controller.signal.removeEventListener(...args),
+      throwIfAborted() {
+        if (this.aborted) throw Error("Cancelled");
+      },
+      rawSignal: controller.signal,
+    };
+    const check = () => {
+      if (signal.aborted) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        pendingChecks.set(id, resolve);
+        parentPort.postMessage({ id, type: "check" });
+      });
     };
     const result =
-      !signal.aborted && (await adapter[method]({ ...target, signal }));
-    parentPort.postMessage(result);
+      !signal.aborted && typeof adapter[method] === "function"
+        ? await adapter[method]({ ...target, signal, check })
+        : fail;
+    const status =
+      typeof adapter.getLastStatus === "function"
+        ? adapter.getLastStatus()
+        : undefined;
+    pendingChecks.delete(id);
+    activeControllers.delete(id);
+    parentPort.postMessage({ id, type: "result", value: result, status });
   } catch {
-    parentPort.postMessage(null);
+    pendingChecks.delete(id);
+    activeControllers.delete(id);
+    parentPort.postMessage({ id, type: "result", value: fail, status: "error" });
   }
 });

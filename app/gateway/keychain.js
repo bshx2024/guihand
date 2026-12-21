@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { writePrivateFileAtomic, assertNotSymlink } = require("../headless/fs-security");
 
 const CRED_TYPE_GENERIC = 1;
 const CRED_PERSIST_LOCAL_MACHINE = 2;
@@ -254,6 +255,7 @@ function createFileSecretStore(stateDir) {
   const file = path.join(stateDir, ".secrets.json");
   function readAll() {
     try {
+      assertNotSymlink(file);
       if (!fs.existsSync(file)) return {};
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
       return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -264,11 +266,7 @@ function createFileSecretStore(stateDir) {
     }
   }
   function writeAll(map) {
-    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify(map, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    writePrivateFileAtomic(file, JSON.stringify(map, null, 2));
   }
   return {
     backend: "file-0600",
