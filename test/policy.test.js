@@ -866,3 +866,326 @@ test("enterprise hardening: mobile cockpit cannot approve high-risk confirmation
     await srv.close();
   }
 });
+
+test("browser AX snapshot strips invisible chars, masks sensitive values, triggers strictTaint, and enforces uid policy checks fail-closed", async () => {
+  const calls = [];
+  let modeReply = "ax_tree";
+  const srv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ confirm: "sensitive" }),
+    audit: { enabled: true, record: () => {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name, data) => {
+        calls.push({ name, data });
+        if (name === "getAxSnapshot") {
+          if (modeReply === "fallback") {
+            return {
+              source: "dom_fallback",
+              tabId: 7,
+              url: "https://example.com/login",
+              fallbackReason: "Another debugger is already attached",
+              nodes: [{ tag: "button", id: "go", text: "Continue" }],
+            };
+          }
+          return {
+            source: "ax_tree",
+            snapshotId: "snap01abcdef",
+            tabId: 7,
+            url: "https://example.com/pay",
+            totalNodes: 3,
+            nodes: [
+              { uid: "n1", role: "textbox", name: "Password", value: "SUPER_SECRET" },
+              { uid: "n2", role: "textbox", name: "Search", value: "shoes" },
+              { uid: "n3", role: "button", name: "P\u200bay \u202enow\u202c" },
+            ],
+          };
+        }
+        return { success: true, tabId: 7 };
+      },
+      close() {},
+    },
+  });
+
+  // 1. AX snapshot sanitizes invisible chars and masks Password value while preserving benign value.
+  const snapRes = await call(srv, "browser_read", { mode: "snapshot", tabId: 7 });
+  const snap = JSON.parse(text(snapRes));
+  assert.equal(snap.source, "ax_tree");
+  assert.equal(snap.snapshotId, "snap01abcdef");
+  assert.equal(snap.nodes[0].value, undefined, "Password field value must be omitted");
+  assert.equal(snap.nodes[1].value, "shoes");
+  assert.equal(snap.nodes[2].name, "Pay now", "Invisible/bidi chars must be stripped");
+
+  // 2. Forged/unknown snapshotId or uid fails closed.
+  const badSnap = await call(srv, "browser_act", {
+    steps: [{ action: "click", tabId: 7, uid: "n3", snapshotId: "forged123" }],
+  });
+  assert.equal(badSnap.isError, true);
+  assert.match(text(badSnap), /Stale or unknown browser snapshotId/i);
+
+  const badUid = await call(srv, "browser_act", {
+    steps: [{ action: "click", tabId: 7, uid: "n999", snapshotId: "snap01abcdef" }],
+  });
+  assert.equal(badUid.isError, true);
+  assert.match(text(badUid), /Unknown browser uid/i);
+
+  // 3. Clicking high-risk uid ("Pay now") still requires confirmation token.
+  const blockedPay = await call(srv, "browser_act", {
+    steps: [{ action: "click", tabId: 7, uid: "n3", snapshotId: "snap01abcdef" }],
+  });
+  assert.equal(blockedPay.isError, true);
+  assert.match(text(blockedPay), /confirmation/i);
+  const tokenMatch = /"confirm": "([0-9a-f]+)"/.exec(text(blockedPay));
+  assert.ok(tokenMatch, "must issue confirmation token");
+
+  // 4. Typing into sensitive uid ("Password") also requires confirmation.
+  const blockedPwd = await call(srv, "browser_act", {
+    steps: [{ action: "type", tabId: 7, uid: "n1", snapshotId: "snap01abcdef", text: "pw" }],
+  });
+  assert.equal(blockedPwd.isError, true);
+  assert.match(text(blockedPwd), /sensitive field/i);
+
+  // 5. Confirmed uid click forwards exact uid+snapshotId without polluting selector.
+  const allowedPay = await call(srv, "browser_act", {
+    steps: [{ action: "click", tabId: 7, uid: "n3", snapshotId: "snap01abcdef" }],
+    confirm: tokenMatch[1],
+  });
+  assert.equal(Boolean(allowedPay.isError), false);
+  const clickCall = calls.find((c) => c.name === "click");
+  assert.equal(clickCall?.data?.uid, "n3");
+  assert.equal(clickCall?.data?.snapshotId, "snap01abcdef");
+  assert.equal(clickCall?.data?.selector, undefined);
+
+  // 6. DevTools-occupied fallback returns dom_fallback cleanly.
+  modeReply = "fallback";
+  const fbRes = await call(srv, "browser_read", { mode: "snapshot", tabId: 7 });
+  const fb = JSON.parse(text(fbRes));
+  assert.equal(fb.source, "dom_fallback");
+  assert.equal(fb.nodes[0].selector, "#go");
+
+  // 7. strictTaint is armed by browser_read(mode="snapshot").
+  const taintSrv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ confirm: "off", strictTaint: true }),
+    audit: { enabled: true, record: () => {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name) =>
+        name === "getAxSnapshot"
+          ? { source: "ax_tree", snapshotId: "taint1234567", tabId: 1, url: "https://a.test/", nodes: [{ uid: "n1", role: "button", name: "Next" }] }
+          : { success: true },
+      close() {},
+    },
+  });
+  await call(taintSrv, "browser_read", { mode: "snapshot", tabId: 1 });
+  const afterTaint = await call(taintSrv, "browser_act", {
+    steps: [{ action: "click", tabId: 1, uid: "n1", snapshotId: "taint1234567" }],
+  });
+  assert.equal(afterTaint.isError, true);
+  assert.match(text(afterTaint), /untrusted content/i);
+});
+
+test("browser_read console/network diagnostics redact secrets, strip queries/headers/bodies, cap 50, honor blockDomains, and arm strictTaint", async () => {
+  let replyMode = "normal";
+  const srv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({
+      confirm: "off",
+      strictTaint: true,
+      browser: { blockDomains: ["blocked.test"] },
+    }),
+    audit: { enabled: true, record: () => {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name, data) => {
+        if (name === "listTabs") {
+          return [{ id: data.tabId || 1, url: replyMode === "blocked" ? "https://blocked.test/" : "https://app.test/dash", active: true }];
+        }
+        if (name === "getDiagnostics") {
+          if (replyMode === "unavailable") {
+            return { source: "unavailable", kind: data.kind, tabId: 1, reason: "Another debugger attached", entries: [] };
+          }
+          if (data.kind === "console") {
+            const entries = Array.from({ length: 60 }, (_, i) => ({
+              ts: 1000 + i,
+              level: i === 59 ? "error" : "log",
+              text:
+                i === 59
+                  ? "Auth\u200b failed Bearer eyJhbGciOiJIUzI1NiJ9 sk-secret12345678 password=hunter2 https://app.test/cb?code=99999"
+                  : `msg ${i}`,
+              source: "https://app.test/bundle.js?token=abc:42",
+              extra: "DROP_ME",
+              ...(i === 59 ? { count: 4 } : {}),
+            }));
+            return { source: "cdp", kind: "console", tabId: 1, url: "https://app.test/dash?sid=secret", enabledNow: true, entries };
+          }
+          return {
+            source: "cdp",
+            kind: "network",
+            tabId: 1,
+            url: "https://app.test/dash?sid=secret",
+            entries: [
+              {
+                ts: 2000,
+                method: "post",
+                url: "https://api.test/v1/login?api_key=LEAK",
+                status: 401,
+                type: "Fetch",
+                durationMs: 123.7,
+                count: 3,
+                headers: { Authorization: "Bearer SECRET" },
+                body: "SECRET_BODY",
+              },
+            ],
+          };
+        }
+        return { success: true };
+      },
+      close() {},
+    },
+  });
+
+  // 1. Console sanitization + cap 50 + redaction + strictTaint
+  const conRes = await call(srv, "browser_read", { mode: "console", tabId: 1 });
+  const con = JSON.parse(text(conRes));
+  assert.equal(con.source, "cdp");
+  assert.equal(con.url, "https://app.test/dash");
+  assert.equal(con.enabledNow, true);
+  assert.equal(con.entries.length, 50, "must cap at 50 entries");
+  const last = con.entries.at(-1);
+  assert.equal(last.level, "error");
+  assert.equal(last.count, 4);
+  assert.equal(last.extra, undefined);
+  assert.equal(last.text.includes("eyJhbGciOiJIUzI1NiJ9"), false);
+  assert.equal(last.text.includes("sk-secret12345678"), false);
+  assert.equal(last.text.includes("hunter2"), false);
+  assert.equal(last.text.includes("99999"), false);
+  assert.equal(last.text.includes("\u200b"), false);
+  assert.equal(last.source, "https://app.test/bundle.js:42");
+
+  // 2. Network sanitization (no headers/body, query stripped, method uppercased)
+  const netRes = await call(srv, "browser_read", { mode: "network", tabId: 1 });
+  const net = JSON.parse(text(netRes));
+  assert.equal(net.entries.length, 1);
+  assert.equal(net.entries[0].method, "POST");
+  assert.equal(net.entries[0].url, "https://api.test/v1/login");
+  assert.equal(net.entries[0].status, 401);
+  assert.equal(net.entries[0].durationMs, 123);
+  assert.equal(net.entries[0].count, 3);
+  assert.equal(net.entries[0].headers, undefined);
+  assert.equal(net.entries[0].body, undefined);
+
+  // 3. strictTaint armed by console/network diagnostics
+  const afterDiag = await call(srv, "browser_act", {
+    steps: [{ action: "click", tabId: 1, text: "Submit" }],
+  });
+  assert.equal(afterDiag.isError, true);
+  assert.match(text(afterDiag), /untrusted content/i);
+
+  // 4. DevTools-occupied unavailable response handled cleanly
+  replyMode = "unavailable";
+  const unavailRes = await call(srv, "browser_read", { mode: "console", tabId: 1 });
+  const unavail = JSON.parse(text(unavailRes));
+  assert.equal(unavail.source, "unavailable");
+  assert.deepEqual(unavail.entries, []);
+
+  // 5. Blocked domain refused before reading diagnostics
+  replyMode = "blocked";
+  const blockedRes = await call(srv, "browser_read", { mode: "network", tabId: 1 });
+  assert.equal(blockedRes.isError, true);
+  assert.match(text(blockedRes), /blocked by GuiHand policy/i);
+});
+
+test("Phase 3: keypress allowlist, Enter risk on high-risk uid, wait modes/clamping, and extension CDP invariants", async () => {
+  const { sanitizeBrowserSteps, mapStepToExtensionAction } = require("../app/headless/browser");
+  const { browserStepRisks, isDangerousBrowserKey } = require("../app/headless/policy");
+
+  // 1. Key normalization & strict allowlist
+  assert.deepEqual(
+    sanitizeBrowserSteps([
+      { action: "keypress", key: "enter" },
+      { action: "keypress", key: "esc" },
+      { action: "keypress", key: " " },
+      { action: "keypress", key: "a" },
+    ]).map((s) => s.key),
+    ["Enter", "Escape", "Space", "a"],
+  );
+  for (const badKey of ["Ctrl+W", "Alt+F4", "Ctrl+Shift+Delete", "F12", "Enter\n", "submit", "\u200b"]) {
+    assert.throws(
+      () => sanitizeBrowserSteps([{ action: "keypress", key: badKey }]),
+      /Unsupported or unsafe keypress/i,
+      `expected rejection for key ${JSON.stringify(badKey)}`,
+    );
+  }
+  assert.equal(isDangerousBrowserKey("Ctrl+W"), true);
+  assert.equal(isDangerousBrowserKey("f12"), true);
+  assert.equal(isDangerousBrowserKey("Enter"), false);
+  assert.ok(browserStepRisks([{ action: "keypress", key: "Enter", selector: "#pay-now" }]).length === 1);
+  assert.ok(browserStepRisks([{ action: "keypress", key: "Enter", selector: "#search-box" }]).length === 0);
+
+  // 2. Wait mode validation, timeout clamping, and action mapping
+  assert.throws(() => sanitizeBrowserSteps([{ action: "wait", mode: "magic" }]), /Unsupported browser wait mode/i);
+  assert.throws(() => sanitizeBrowserSteps([{ action: "wait", mode: "text", text: "   " }]), /requires non-empty text/i);
+  assert.throws(() => sanitizeBrowserSteps([{ action: "wait", mode: "element" }]), /requires selector/i);
+
+  const clamped = sanitizeBrowserSteps([{ action: "wait", mode: "idle", timeout: 999_999 }]);
+  assert.equal(clamped[0].timeout, 30_000);
+  assert.deepEqual(mapStepToExtensionAction(clamped[0]), {
+    actionName: "waitForIdle",
+    data: { timeout: 30_000 },
+  });
+  const waitText = sanitizeBrowserSteps([{ action: "wait", mode: "text", text: "  Saved  ", timeout: 10 }]);
+  assert.equal(waitText[0].timeout, 100);
+  assert.deepEqual(mapStepToExtensionAction(waitText[0]), {
+    actionName: "waitForText",
+    data: { text: "Saved", timeout: 100 },
+  });
+  assert.deepEqual(mapStepToExtensionAction({ action: "wait", text: "Done" }), {
+    actionName: "waitForText",
+    data: { text: "Done" },
+  });
+  assert.deepEqual(mapStepToExtensionAction({ action: "wait", mode: "element", selector: ".ready" }), {
+    actionName: "waitForElement",
+    data: { selector: ".ready" },
+  });
+
+  // 3. Enter keypress on a high-risk AX uid triggers confirmation gate
+  const srv = createMcpServer({
+    platform: "win32",
+    policy: normalizePolicy({ confirm: "sensitive" }),
+    audit: { enabled: true, record: () => {} },
+    browser: {
+      status: async () => ({ ok: true }),
+      action: async (name) =>
+        name === "getAxSnapshot"
+          ? {
+              source: "ax_tree",
+              snapshotId: "p3snap123456",
+              tabId: 5,
+              url: "https://shop.test/checkout",
+              nodes: [{ uid: "n1", role: "button", name: "Confirm Order" }],
+            }
+          : { success: true },
+      close() {},
+    },
+  });
+  await call(srv, "browser_read", { mode: "snapshot", tabId: 5 });
+  const enterPay = await call(srv, "browser_act", {
+    steps: [{ action: "keypress", tabId: 5, key: "Enter", uid: "n1", snapshotId: "p3snap123456" }],
+  });
+  assert.equal(enterPay.isError, true);
+  assert.match(text(enterPay), /CONFIRMATION_REQUIRED/i);
+
+  // 4. Static invariants on extension/background.js
+  const bg = fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
+  assert.match(bg, /'waitForText'/);
+  assert.match(bg, /'waitForIdle'/);
+  assert.match(bg, /enabled:\s*false/);
+  assert.match(bg, /elementFromPoint/);
+  assert.match(bg, /refused synthetic fallback to prevent double-click/);
+  assert.match(bg, /activeNetReqs/);
+  assert.match(bg, /dom_stable_fallback/);
+  // Raw attachCDP should only be invoked inside acquireCdp itself.
+  const attachCalls = bg.match(/await attachCDP\(/g) || [];
+  assert.equal(attachCalls.length, 1, `Expected only acquireCdp to call attachCDP, got ${attachCalls.length}`);
+});

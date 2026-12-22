@@ -48,6 +48,7 @@ const {
   appLaunchRisk,
   createConfirmations,
   createActionBudget,
+  INVISIBLE_FORMAT_RE,
   SENSITIVE_FIELD_RE,
   isSensitiveWindow,
 } = require("./policy");
@@ -223,6 +224,136 @@ function compactBrowserElements(elements) {
   return cleaned;
 }
 
+function sanitizeAxSnapshot(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { source: "dom_fallback", nodes: [] };
+  }
+  const cleanStr = (v, max = 80) =>
+    String(v || "").replace(INVISIBLE_FORMAT_RE, "").replace(/\s+/g, " ").trim().slice(0, max);
+  const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : [];
+  if (raw.source !== "ax_tree") {
+    return {
+      source: "dom_fallback",
+      ...(raw.tabId !== undefined ? { tabId: raw.tabId } : {}),
+      ...(raw.url ? { url: cleanStr(raw.url, 240) } : {}),
+      ...(raw.fallbackReason ? { fallbackReason: cleanStr(raw.fallbackReason, 120) } : {}),
+      nodes: compactBrowserElements(rawNodes),
+    };
+  }
+  const nodes = rawNodes
+    .filter((n) => n && typeof n === "object" && n.uid)
+    .slice(0, 100)
+    .map((n) => {
+      const role = cleanStr(n.role, 32).toLowerCase();
+      const name = cleanStr(n.name, 80);
+      const out = { uid: cleanStr(n.uid, 32), role };
+      if (name) out.name = name;
+      const isInput = role === "textbox" || role === "searchbox" || role === "combobox" || role === "spinbutton";
+      if (
+        isInput &&
+        typeof n.value === "string" &&
+        n.value.length > 0 &&
+        !SENSITIVE_FIELD_RE.test(name)
+      ) {
+        out.value = cleanStr(n.value, 80);
+      }
+      if (n.focused) out.focused = true;
+      if (n.disabled) out.disabled = true;
+      if (n.checked) out.checked = true;
+      return out;
+    });
+  return {
+    source: "ax_tree",
+    ...(raw.snapshotId ? { snapshotId: cleanStr(raw.snapshotId, 64) } : {}),
+    ...(raw.tabId !== undefined ? { tabId: raw.tabId } : {}),
+    ...(raw.url ? { url: cleanStr(raw.url, 240) } : {}),
+    ...(typeof raw.totalNodes === "number" ? { totalNodes: raw.totalNodes } : {}),
+    ...(raw.truncated ? { truncated: true } : {}),
+    nodes,
+  };
+}
+
+function sanitizeDiagUrl(rawUrl) {
+  const s = String(rawUrl || "").replace(INVISIBLE_FORMAT_RE, "").slice(0, 400);
+  if (!s) return "";
+  if (s === "(failed)") return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      return `${u.origin}${u.pathname}`.slice(0, 200);
+    }
+    return `${u.protocol}[redacted]`;
+  } catch {
+    return s.split(/[?#]/)[0].slice(0, 200);
+  }
+}
+
+function sanitizeDiagText(raw) {
+  let s = String(raw || "").replace(INVISIBLE_FORMAT_RE, "").slice(0, 400);
+  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]");
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "sk-[REDACTED]");
+  s = s.replace(
+    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|cookie|authorization)\s*[:=]\s*[^\s&;,)'"]+/gi,
+    "$1=[REDACTED]",
+  );
+  s = s.replace(/https?:\/\/[^\s?#'"<>]+\?[^\s#'"<>]+/gi, (m) => `${m.split("?")[0]}?[REDACTED]`);
+  return s.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+function sanitizeDiagnostics(raw, kind) {
+  const safeKind = kind === "network" ? "network" : "console";
+  if (!raw || typeof raw !== "object" || raw.source === "unavailable") {
+    return {
+      source: "unavailable",
+      kind: safeKind,
+      ...(raw?.tabId !== undefined ? { tabId: raw.tabId } : {}),
+      ...(raw?.reason ? { reason: sanitizeDiagText(raw.reason).slice(0, 120) } : {}),
+      entries: [],
+    };
+  }
+  const rawEntries = Array.isArray(raw.entries) ? raw.entries.slice(-50) : [];
+  const entries = rawEntries
+    .filter((e) => e && typeof e === "object")
+    .map((e) => {
+      if (safeKind === "network") {
+        const out = {
+          ...(typeof e.ts === "number" ? { ts: e.ts } : {}),
+          method: sanitizeDiagText(e.method || "GET").slice(0, 12).toUpperCase(),
+          url: sanitizeDiagUrl(e.url),
+          status: Number.isFinite(Number(e.status)) ? Number(e.status) : 0,
+        };
+        if (e.type) out.type = sanitizeDiagText(e.type).slice(0, 20);
+        if (typeof e.durationMs === "number" && e.durationMs >= 0) out.durationMs = Math.trunc(e.durationMs);
+        if (e.error) out.error = sanitizeDiagText(e.error);
+        if (typeof e.count === "number" && e.count > 1) out.count = Math.trunc(e.count);
+        return out;
+      }
+      const out = {
+        ...(typeof e.ts === "number" ? { ts: e.ts } : {}),
+        level: sanitizeDiagText(e.level || "log").slice(0, 16).toLowerCase(),
+        text: sanitizeDiagText(e.text),
+      };
+      if (e.source) {
+        const src = String(e.source);
+        const m = /^(.*?)(?::(\d+))?$/.exec(src);
+        out.source = m
+          ? `${sanitizeDiagUrl(m[1])}${m[2] ? `:${m[2]}` : ""}`
+          : sanitizeDiagUrl(src);
+      }
+      if (typeof e.count === "number" && e.count > 1) out.count = Math.trunc(e.count);
+      return out;
+    });
+  return {
+    source: "cdp",
+    kind: safeKind,
+    ...(raw.tabId !== undefined ? { tabId: raw.tabId } : {}),
+    ...(raw.url ? { url: sanitizeDiagUrl(raw.url) } : {}),
+    ...(raw.enabledNow ? { enabledNow: true } : {}),
+    ...(raw.note ? { note: sanitizeDiagText(raw.note).slice(0, 140) } : {}),
+    entries,
+  };
+}
+
 function compactBrowserTabs(tabs) {
   if (!Array.isArray(tabs)) return [];
   return tabs
@@ -388,14 +519,14 @@ function toolDefinitions({
     {
       name: "browser_read",
       description:
-        "Read an active or background Chrome tab (0 image tokens except mode='screenshot' fallback): 'content' (paginated Markdown), 'elements' (compact DOM selectors), or 'tabs'.",
+        "Read Chrome tab: 'content', 'snapshot' (AX uid), 'elements', 'tabs', 'console', 'network', or 'screenshot'.",
       inputSchema: {
         type: "object",
         properties: {
           mode: {
             type: "string",
-            enum: ["content", "elements", "tabs", "screenshot"],
-            description: "Read mode (default 'content').",
+            enum: ["content", "snapshot", "elements", "tabs", "console", "network", "screenshot"],
+            description: "Default 'content'.",
           },
           tabId: {
             type: "integer",
@@ -548,7 +679,7 @@ function toolDefinitions({
       {
         name: "browser_act",
         description:
-          "Run 1–8 Chrome steps (create_tab opens silent background tab). Pass read='content' or read='elements' to read results in the same call without an extra browser_read round-trip.",
+          "Run 1–8 Chrome steps (create_tab opens background tab). Set read to fetch page state in the same call.",
         inputSchema: {
           type: "object",
           required: ["steps"],
@@ -565,6 +696,8 @@ function toolDefinitions({
                   tabId: { type: "integer" },
                   url: { type: "string" },
                   selector: { type: "string" },
+                  uid: { type: "string" },
+                  snapshotId: { type: "string" },
                   text: { type: "string" },
                   direction: {
                     type: "string",
@@ -572,11 +705,11 @@ function toolDefinitions({
                   },
                   amount: { type: "number" },
                   key: { type: "string" },
-                  mode: { type: "string", enum: ["load", "element"] },
+                  mode: { type: "string", enum: ["load", "element", "text", "idle"] },
                   timeout: { type: "number" },
                   humanLike: {
                     type: "boolean",
-                    description: "Slow CDP keystrokes for type (default false).",
+                    description: "Slow CDP jitter (default false).",
                   },
                 },
                 additionalProperties: false,
@@ -584,9 +717,8 @@ function toolDefinitions({
             },
             read: {
               type: "string",
-              enum: ["content", "elements"],
-              description:
-                "Read 'content' or 'elements' on the last tabId right after steps finish.",
+              enum: ["content", "snapshot", "elements"],
+              description: "Read after steps finish.",
             },
             maxChars: {
               type: "integer",
@@ -758,6 +890,53 @@ function createMcpServer({
   let lastSnapshot = null;
   let lastObservedBounds = null;
   const lastFrames = new Map();
+  const browserAxSnapshots = new Map(); // snapshotId -> { at, tabId, url, nodes: Map<uid, { role, name }> }
+  const MAX_BROWSER_AX_CACHE = 4;
+
+  function cacheBrowserAxSnapshot(snap) {
+    if (!snap || snap.source !== "ax_tree" || !snap.snapshotId) return;
+    const nodeMap = new Map();
+    for (const n of snap.nodes || []) {
+      if (n && n.uid) nodeMap.set(n.uid, { role: n.role || "", name: n.name || "" });
+    }
+    browserAxSnapshots.delete(snap.snapshotId);
+    browserAxSnapshots.set(snap.snapshotId, {
+      at: now(),
+      tabId: snap.tabId,
+      url: snap.url || "",
+      nodes: nodeMap,
+    });
+    while (browserAxSnapshots.size > MAX_BROWSER_AX_CACHE) {
+      const oldest = browserAxSnapshots.keys().next().value;
+      browserAxSnapshots.delete(oldest);
+    }
+  }
+
+  function resolveBrowserUidStep(step) {
+    if (!step.uid) return step;
+    const snap = browserAxSnapshots.get(step.snapshotId);
+    if (!snap || now() - snap.at > 120_000) {
+      throw Error(
+        `Stale or unknown browser snapshotId "${step.snapshotId}". Call browser_read(mode="snapshot") again.`,
+      );
+    }
+    const meta = snap.nodes.get(step.uid);
+    if (!meta) {
+      throw Error(
+        `Unknown browser uid "${step.uid}" in snapshot "${step.snapshotId}". Call browser_read(mode="snapshot") again.`,
+      );
+    }
+    const synthLabel = [meta.role, meta.name].filter(Boolean).join(" ").trim();
+    return {
+      ...step,
+      // Feed resolved AX role/name into browserStepRisks so uid cannot bypass policy checks.
+      selector: step.selector || synthLabel || step.uid,
+      text:
+        step.action === "click" || step.action === "keypress"
+          ? [step.text, meta.name].filter(Boolean).join(" ")
+          : step.text,
+    };
+  }
   const runners = new Map();
   const inFlight = new Map();
   const mutatingControllers = new Set();
@@ -1057,7 +1236,16 @@ function createMcpServer({
         if (needActive) urls.push(...(await tabUrlsFor("active", signal)));
         for (const url of urls) useUrl(url, { allowEmpty: false });
       }
-      reasons.push(...browserStepRisks(steps));
+      const riskSteps = steps.map((step) => {
+        if (!step.uid) return step;
+        try {
+          return resolveBrowserUidStep(step);
+        } catch (err) {
+          deny(err.message);
+          return step;
+        }
+      });
+      reasons.push(...browserStepRisks(riskSteps));
     } else if (name === "browser_read" && domainScoped) {
       const mode = params.mode || "content";
       if (mode !== "tabs") {
@@ -2580,7 +2768,7 @@ function createMcpServer({
 
     if (name === "browser_read") {
       const mode = params.mode || "content";
-      if (!["content", "elements", "tabs", "screenshot"].includes(mode)) {
+      if (!["content", "snapshot", "elements", "tabs", "console", "network", "screenshot"].includes(mode)) {
         throw Object.assign(Error(`Invalid browser_read mode "${mode}".`), {
           rpcCode: -32602,
         });
@@ -2607,6 +2795,23 @@ function createMcpServer({
         });
         return { content: [{ type: "text", text }] };
       }
+      if (mode === "snapshot") {
+        const rawSnap = await bridge.action("getAxSnapshot", data, signal);
+        const snap = sanitizeAxSnapshot(rawSnap);
+        cacheBrowserAxSnapshot(snap);
+        untrustedTaint = { source: "browser_read:snapshot", at: now() };
+        return {
+          content: [{ type: "text", text: JSON.stringify(snap) }],
+        };
+      }
+      if (mode === "console" || mode === "network") {
+        const rawDiag = await bridge.action("getDiagnostics", { ...data, kind: mode }, signal);
+        const diag = sanitizeDiagnostics(rawDiag, mode);
+        untrustedTaint = { source: `browser_read:${mode}`, at: now() };
+        return {
+          content: [{ type: "text", text: JSON.stringify(diag) }],
+        };
+      }
       if (mode === "elements") {
         const elements = await bridge.action("getElements", data, signal);
         untrustedTaint = { source: "browser_read:elements", at: now() };
@@ -2632,7 +2837,7 @@ function createMcpServer({
           { rpcCode: -32602 },
         );
       const steps = sanitizeBrowserSteps(params.steps);
-      if (params.read !== undefined && !["content", "elements"].includes(params.read)) {
+      if (params.read !== undefined && !["content", "snapshot", "elements"].includes(params.read)) {
         throw Object.assign(Error(`Invalid read option "${params.read}".`), {
           rpcCode: -32602,
         });
@@ -2697,6 +2902,15 @@ function createMcpServer({
           content.push({
             type: "text",
             text: formatBrowserContent(page, { maxChars: params.maxChars }),
+          });
+        } else if (params.read === "snapshot") {
+          const rawSnap = await bridge.action("getAxSnapshot", readData, signal);
+          const snap = sanitizeAxSnapshot(rawSnap);
+          cacheBrowserAxSnapshot(snap);
+          untrustedTaint = { source: "browser_act:snapshot", at: now() };
+          content.push({
+            type: "text",
+            text: JSON.stringify(snap),
           });
         } else {
           const elements = await bridge.action("getElements", readData, signal);

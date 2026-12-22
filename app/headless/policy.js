@@ -258,6 +258,30 @@ const CANONICAL_DANGEROUS_CHORDS = new Set(
   [...DANGEROUS_CHORDS].map((chord) => normalizeChord(chord)),
 );
 
+const BROWSER_DANGEROUS_CHORDS = new Set([
+  "ctrl+w",
+  "ctrl+q",
+  "ctrl+l",
+  "ctrl+n",
+  "ctrl+t",
+  "ctrl+shift+i",
+  "ctrl+shift+j",
+  "ctrl+shift+c",
+  "cmd+w",
+  "cmd+l",
+  "cmd+n",
+  "cmd+t",
+  "cmd+option+i",
+  "cmd+option+j",
+  "f12",
+]);
+
+function isDangerousBrowserKey(key) {
+  const norm = normalizeChord(key);
+  if (!norm) return false;
+  return CANONICAL_DANGEROUS_CHORDS.has(norm) || BROWSER_DANGEROUS_CHORDS.has(norm);
+}
+
 // Risk reasons (strings) for a list of sanitized browser steps.
 function browserStepRisks(steps) {
   const reasons = [];
@@ -271,6 +295,18 @@ function browserStepRisks(steps) {
       const label = `${sel} ${step.text || ""}`;
       if (HIGH_RISK_WORDS_RE.test(normalizeForRiskMatch(label))) {
         reasons.push(`clicking a high-risk control (${label.trim().slice(0, 80)})`);
+      }
+    }
+    if (step.action === "keypress") {
+      const key = String(step.key || "");
+      if (isDangerousBrowserKey(key)) {
+        reasons.push(`pressing dangerous browser shortcut "${key}"`);
+      } else if (normalizeChord(key) === "enter") {
+        const label = `${sel} ${step.text || ""}`;
+        const labelNorm = normalizeForRiskMatch(label);
+        if (HIGH_RISK_WORDS_RE.test(labelNorm) || SENSITIVE_FIELD_RE.test(labelNorm)) {
+          reasons.push(`pressing Enter on a high-risk/sensitive control (${label.trim().slice(0, 80)})`);
+        }
       }
     }
   }
@@ -419,6 +455,7 @@ module.exports = {
   checkApp,
   needsDomainChecks,
   browserStepRisks,
+  isDangerousBrowserKey,
   desktopStepRisks,
   controlRisk,
   isDangerousAppName,

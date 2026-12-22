@@ -13,36 +13,404 @@ if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function')
 // 1. CDP (Chrome DevTools Protocol) 物理级模拟点击与贝塞尔轨迹内核
 // --------------------------------------------------------------------------
 
-// 存储已挂载调试器的 Tab 缓存集合
+// 存储已挂载调试器的 Tab 缓存集合、并发挂载锁与空闲自动卸载定时器
 const attachedTabs = new Set();
+const cdpAttachPromises = new Map();
+const cdpActiveOps = new Map();
+const cdpIdleTimers = new Map();
+const cdpFocusRefs = new Map();
+const tabWaiters = new Map(); // tabId -> Set<{ onNetActivity?: () => void, onCancel?: (reason: string) => void }>
+const CDP_IDLE_DETACH_MS = 18_000;
+const CDP_DIAG_IDLE_DETACH_MS = 60_000;
+const AX_SNAPSHOT_TTL_MS = 120_000;
+const MAX_AX_NODES = 100;
+const MAX_DIAG_ENTRIES = 50;
+const MAX_INFLIGHT_REQS = 200;
+const IDLE_NET_TYPES = new Set(['XHR', 'Fetch', 'Document', 'Script']);
+const IDLE_STALE_REQ_MS = 5000;
+const axSnapshots = new Map(); // tabId -> { snapshotId, origin, pathname, createdAt, nodes: Map }
+const diagBuffers = new Map(); // tabId -> { origin, console: [], network: [], inFlight: Map, activeNetReqs: Map, enabled: Set }
+
+const INVISIBLE_FORMAT_RE =
+  /[\p{Cf}\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu;
+const SENSITIVE_ATTR_RE =
+  /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i;
+
+function stripInvisible(str) {
+  return String(str || '').replace(INVISIBLE_FORMAT_RE, '');
+}
+
+function stripUrlQuery(rawUrl) {
+  const s = stripInvisible(String(rawUrl || '')).slice(0, 400);
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return `${u.origin}${u.pathname}`.slice(0, 200);
+    }
+    return `${u.protocol}[redacted]`;
+  } catch {
+    return s.split(/[?#]/)[0].slice(0, 200);
+  }
+}
+
+function redactDiagnosticText(raw) {
+  // Slice BEFORE running regexes so malicious multi-KB logs cannot stall the SW.
+  let s = stripInvisible(String(raw || '')).slice(0, 400);
+  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]');
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-[REDACTED]');
+  s = s.replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|cookie|authorization)\s*[:=]\s*[^\s&;,)'"]+/gi, '$1=[REDACTED]');
+  s = s.replace(/https?:\/\/[^\s?#'"<>]+\?[^\s#'"<>]+/gi, (m) => `${m.split('?')[0]}?[REDACTED]`);
+  return s.replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+
+function getDiagState(tabId, origin = '') {
+  let state = diagBuffers.get(tabId);
+  if (!state) {
+    state = {
+      origin: origin || '',
+      console: [],
+      network: [],
+      inFlight: new Map(),
+      activeNetReqs: new Map(),
+      enabled: new Set(),
+    };
+    diagBuffers.set(tabId, state);
+  } else if (origin && !state.origin) {
+    state.origin = origin;
+  }
+  return state;
+}
+
+function registerTabWaiter(tabId, waiter) {
+  let set = tabWaiters.get(tabId);
+  if (!set) {
+    set = new Set();
+    tabWaiters.set(tabId, set);
+  }
+  set.add(waiter);
+  return () => {
+    const cur = tabWaiters.get(tabId);
+    if (!cur) return;
+    cur.delete(waiter);
+    if (!cur.size) tabWaiters.delete(tabId);
+  };
+}
+
+function notifyTabNetActivity(tabId) {
+  const set = tabWaiters.get(tabId);
+  if (!set) return;
+  for (const w of set) {
+    try { w.onNetActivity?.(); } catch {}
+  }
+}
+
+function cancelTabWaiters(tabId, reason = 'cancelled') {
+  const set = tabWaiters.get(tabId);
+  if (!set) return;
+  tabWaiters.delete(tabId);
+  for (const w of set) {
+    try { w.onCancel?.(reason); } catch {}
+  }
+}
+
+function countActiveNetReqs(state, nowTs = Date.now()) {
+  if (!state || !state.activeNetReqs || !state.activeNetReqs.size) return 0;
+  for (const [id, meta] of state.activeNetReqs.entries()) {
+    if (!meta || nowTs - meta.startTs > IDLE_STALE_REQ_MS) {
+      state.activeNetReqs.delete(id);
+    }
+  }
+  return state.activeNetReqs.size;
+}
+
+function pushDiagEntry(list, entry, keyFn, isHighPriority) {
+  const key = keyFn(entry);
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (keyFn(list[i]) === key) {
+      list[i].count = (list[i].count || 1) + 1;
+      list[i].ts = entry.ts;
+      return;
+    }
+  }
+  list.push(entry);
+  if (list.length > MAX_DIAG_ENTRIES) {
+    // Prefer evicting low-priority entries so root-cause errors survive noise storms.
+    const dropIdx = list.findIndex((e) => !isHighPriority(e));
+    list.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+  }
+}
+
+function formatConsoleArg(arg) {
+  if (!arg || typeof arg !== 'object') return '';
+  if (arg.type === 'string' || arg.type === 'number' || arg.type === 'boolean' || arg.type === 'bigint') {
+    return String(arg.value ?? '');
+  }
+  if (arg.type === 'undefined') return 'undefined';
+  if (arg.subtype === 'null') return 'null';
+  // Do not recursively serialize object previews (avoids leaking secret object fields).
+  if (arg.subtype === 'error' && typeof arg.description === 'string') {
+    return arg.description.split(/\r?\n/)[0];
+  }
+  if (typeof arg.className === 'string' && arg.className) return `[${arg.className}]`;
+  return `[${arg.type || 'object'}]`;
+}
+
+function formatTopFrame(stackTrace) {
+  const frame = stackTrace?.callFrames?.[0];
+  if (!frame) return '';
+  const url = stripUrlQuery(frame.url || '');
+  const line = typeof frame.lineNumber === 'number' ? frame.lineNumber + 1 : null;
+  if (!url) return '';
+  return line !== null ? `${url}:${line}` : url;
+}
+
+if (chrome.debugger && chrome.debugger.onEvent) {
+  chrome.debugger.onEvent.addListener((source, method, params) => {
+    const tabId = source?.tabId;
+    if (tabId === undefined) return;
+    const state = diagBuffers.get(tabId);
+    if (!state || !state.enabled.size) return;
+    const ts = Date.now();
+
+    if (method === 'Runtime.consoleAPICalled' && state.enabled.has('Runtime')) {
+      const level = String(params?.type || 'log').toLowerCase();
+      if (!['error', 'warning', 'assert', 'log', 'info'].includes(level)) return;
+      const joined = (Array.isArray(params?.args) ? params.args.slice(0, 6) : [])
+        .map(formatConsoleArg)
+        .filter(Boolean)
+        .join(' ');
+      const text = redactDiagnosticText(joined);
+      if (!text) return;
+      const entry = { ts, level, text };
+      const loc = formatTopFrame(params?.stackTrace);
+      if (loc) entry.source = loc;
+      pushDiagEntry(
+        state.console,
+        entry,
+        (e) => `${e.level}|${e.text}`,
+        (e) => e.level === 'error' || e.level === 'assert' || e.level === 'warning',
+      );
+      return;
+    }
+
+    if (method === 'Runtime.exceptionThrown' && state.enabled.has('Runtime')) {
+      const details = params?.exceptionDetails || {};
+      const rawMsg =
+        details.exception?.description?.split(/\r?\n/)[0] ||
+        details.text ||
+        'Uncaught exception';
+      const entry = {
+        ts,
+        level: 'exception',
+        text: redactDiagnosticText(rawMsg),
+      };
+      const loc = details.url ? stripUrlQuery(details.url) : formatTopFrame(details.stackTrace);
+      if (loc) {
+        const line = typeof details.lineNumber === 'number' ? details.lineNumber + 1 : null;
+        entry.source = line !== null && !loc.includes(':', 8) ? `${loc}:${line}` : loc;
+      }
+      pushDiagEntry(state.console, entry, (e) => `${e.level}|${e.text}`, () => true);
+      return;
+    }
+
+    const netDiagEnabled = state.enabled.has('Network');
+    const netIdleEnabled = netDiagEnabled || state.enabled.has('NetworkIdle');
+
+    if (method === 'Network.requestWillBeSent' && netIdleEnabled) {
+      const reqId = params?.requestId;
+      if (!reqId) return;
+      const reqType = String(params?.type || 'Other').slice(0, 20);
+      if (netDiagEnabled) {
+        if (state.inFlight.size >= MAX_INFLIGHT_REQS) {
+          const oldest = state.inFlight.keys().next().value;
+          state.inFlight.delete(oldest);
+        }
+        state.inFlight.set(reqId, {
+          method: String(params?.request?.method || 'GET').toUpperCase().slice(0, 12),
+          startTs: ts,
+        });
+      }
+      if (IDLE_NET_TYPES.has(reqType)) {
+        if (state.activeNetReqs.size >= MAX_INFLIGHT_REQS) {
+          const oldest = state.activeNetReqs.keys().next().value;
+          state.activeNetReqs.delete(oldest);
+        }
+        state.activeNetReqs.set(reqId, { type: reqType, startTs: ts });
+        notifyTabNetActivity(tabId);
+      }
+      return;
+    }
+
+    if (method === 'Network.responseReceived' && netDiagEnabled) {
+      const reqId = params?.requestId;
+      const meta = reqId ? state.inFlight.get(reqId) : null;
+      if (reqId) state.inFlight.delete(reqId);
+      const resp = params?.response || {};
+      const status = Number(resp.status) || 0;
+      const url = stripUrlQuery(resp.url || '');
+      if (!url) return;
+      const entry = {
+        ts,
+        method: meta?.method || 'GET',
+        url,
+        status,
+        type: String(params?.type || 'Other').slice(0, 20),
+      };
+      if (meta?.startTs) entry.durationMs = Math.max(0, ts - meta.startTs);
+      pushDiagEntry(
+        state.network,
+        entry,
+        (e) => `${e.method}|${e.url}|${e.status}|${e.error || ''}`,
+        (e) => e.status >= 400 || Boolean(e.error),
+      );
+      return;
+    }
+
+    if (method === 'Network.loadingFailed' && netIdleEnabled) {
+      const reqId = params?.requestId;
+      const meta = reqId ? state.inFlight.get(reqId) : null;
+      if (reqId) {
+        state.inFlight.delete(reqId);
+        if (state.activeNetReqs.delete(reqId)) notifyTabNetActivity(tabId);
+      }
+      if (!netDiagEnabled || params?.canceled) return;
+      const entry = {
+        ts,
+        method: meta?.method || 'GET',
+        url: '(failed)',
+        status: 0,
+        type: String(params?.type || 'Other').slice(0, 20),
+        error: redactDiagnosticText(params?.errorText || 'Network loading failed'),
+      };
+      if (meta?.startTs) entry.durationMs = Math.max(0, ts - meta.startTs);
+      pushDiagEntry(
+        state.network,
+        entry,
+        (e) => `${e.method}|${e.url}|${e.status}|${e.error || ''}`,
+        () => true,
+      );
+      return;
+    }
+
+    if (method === 'Network.loadingFinished' && netIdleEnabled && params?.requestId) {
+      state.inFlight.delete(params.requestId);
+      if (state.activeNetReqs.delete(params.requestId)) {
+        notifyTabNetActivity(tabId);
+      }
+    }
+  });
+}
+
+function clearCdpState(tabId) {
+  attachedTabs.delete(tabId);
+  cdpAttachPromises.delete(tabId);
+  cdpActiveOps.delete(tabId);
+  cdpFocusRefs.delete(tabId);
+  const timer = cdpIdleTimers.get(tabId);
+  if (timer) {
+    clearTimeout(timer);
+    cdpIdleTimers.delete(tabId);
+  }
+  cancelTabWaiters(tabId, 'cdp_detached');
+  axSnapshots.delete(tabId);
+  diagBuffers.delete(tabId);
+}
 
 // 监听调试器被外部/浏览器断开事件，及时清理缓存避免后续命令静默失败
 if (chrome.debugger && chrome.debugger.onDetach) {
   chrome.debugger.onDetach.addListener((source) => {
     if (source && source.tabId !== undefined) {
-      attachedTabs.delete(source.tabId);
+      clearCdpState(source.tabId);
     }
   });
 }
 
 async function attachCDP(tabId) {
   if (attachedTabs.has(tabId)) return;
-  return new Promise((resolve, reject) => {
+  if (cdpAttachPromises.has(tabId)) return cdpAttachPromises.get(tabId);
+  const p = new Promise((resolve, reject) => {
     chrome.debugger.attach({ tabId }, "1.3", () => {
+      cdpAttachPromises.delete(tabId);
       if (chrome.runtime.lastError) {
-        if (chrome.runtime.lastError.message.includes('Already attached')) {
+        const msg = chrome.runtime.lastError.message || '';
+        if (msg.includes('Already attached')) {
           attachedTabs.add(tabId);
           return resolve();
         }
-        return reject(new Error(chrome.runtime.lastError.message));
+        return reject(new Error(msg));
       }
       attachedTabs.add(tabId);
       resolve();
     });
   });
+  cdpAttachPromises.set(tabId, p);
+  return p;
+}
+
+async function acquireCdp(tabId) {
+  const prevTimer = cdpIdleTimers.get(tabId);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    cdpIdleTimers.delete(tabId);
+  }
+  cdpActiveOps.set(tabId, (cdpActiveOps.get(tabId) || 0) + 1);
+  try {
+    await attachCDP(tabId);
+  } catch (err) {
+    releaseCdp(tabId);
+    throw err;
+  }
+}
+
+function releaseCdp(tabId) {
+  const next = Math.max(0, (cdpActiveOps.get(tabId) || 0) - 1);
+  if (next === 0) {
+    cdpActiveOps.delete(tabId);
+    const prevTimer = cdpIdleTimers.get(tabId);
+    if (prevTimer) clearTimeout(prevTimer);
+    const st = diagBuffers.get(tabId);
+    const diagActive = Boolean(st?.enabled?.has('Runtime') || st?.enabled?.has('Network'));
+    const delayMs = diagActive ? CDP_DIAG_IDLE_DETACH_MS : CDP_IDLE_DETACH_MS;
+    const timer = setTimeout(() => {
+      cdpIdleTimers.delete(tabId);
+      if (!cdpActiveOps.get(tabId) && attachedTabs.has(tabId)) {
+        detachCDP(tabId).catch(() => {});
+      }
+    }, delayMs);
+    cdpIdleTimers.set(tabId, timer);
+  } else {
+    cdpActiveOps.set(tabId, next);
+  }
+}
+
+async function withFocusEmulation(tabId, fn) {
+  const count = cdpFocusRefs.get(tabId) || 0;
+  cdpFocusRefs.set(tabId, count + 1);
+  if (count === 0) {
+    await sendCDPCommand(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }, 1500);
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = Math.max(0, (cdpFocusRefs.get(tabId) || 0) - 1);
+    if (next === 0) {
+      cdpFocusRefs.delete(tabId);
+      if (attachedTabs.has(tabId)) {
+        await sendCDPCommand(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: false }, 1000);
+      }
+    } else {
+      cdpFocusRefs.set(tabId, next);
+    }
+  }
 }
 
 async function detachCDP(tabId) {
+  const prevTimer = cdpIdleTimers.get(tabId);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    cdpIdleTimers.delete(tabId);
+  }
   if (!attachedTabs.has(tabId)) return;
   return new Promise((resolve) => {
     chrome.debugger.detach({ tabId }, () => {
@@ -52,11 +420,11 @@ async function detachCDP(tabId) {
   });
 }
 
-function sendCDPCommand(tabId, method, params = {}) {
-  return new Promise((resolve, reject) => {
+function sendCDPCommand(tabId, method, params = {}, timeoutMs = 2500) {
+  return new Promise((resolve) => {
     const timer = setTimeout(() => {
       resolve({ timedOut: true });
-    }, 2500);
+    }, timeoutMs);
     chrome.debugger.sendCommand({ tabId }, method, params, (result) => {
       clearTimeout(timer);
       if (chrome.runtime.lastError) {
@@ -69,6 +437,170 @@ function sendCDPCommand(tabId, method, params = {}) {
       resolve(result || {});
     });
   });
+}
+
+function generateSnapshotId() {
+  const buf = new Uint8Array(6);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function pageKeyOf(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    return { origin: u.origin, pathname: u.pathname };
+  } catch {
+    return null;
+  }
+}
+
+const AX_INTERACTIVE_ROLES = new Set([
+  'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox',
+  'option', 'checkbox', 'radio', 'switch', 'tab', 'menuitem',
+  'menuitemcheckbox', 'menuitemradio', 'slider', 'spinbutton', 'treeitem',
+]);
+const AX_SEMANTIC_ROLES = new Set(['heading', 'dialog', 'alertdialog']);
+
+function axPropValue(node, propName) {
+  if (!Array.isArray(node?.properties)) return undefined;
+  const hit = node.properties.find((p) => p && p.name === propName);
+  return hit?.value?.value;
+}
+
+function isSensitiveAxNode(node, cleanName) {
+  if (axPropValue(node, 'protected') === true) return true;
+  const inputType = String(axPropValue(node, 'inputType') || '').toLowerCase();
+  if (inputType === 'password') return true;
+  const autocomplete = String(axPropValue(node, 'autocomplete') || '').toLowerCase();
+  if (/password|cc-|one-time-code/.test(autocomplete)) return true;
+  return SENSITIVE_ATTR_RE.test(cleanName);
+}
+
+async function buildAxSnapshot(tabId, tabUrl) {
+  const pageKey = pageKeyOf(tabUrl);
+  if (!pageKey) {
+    throw new Error('无法解析当前标签页 URL，已拒绝采集 AX 快照');
+  }
+  await acquireCdp(tabId);
+  try {
+    const res = await sendCDPCommand(
+      tabId,
+      'Accessibility.getFullAXTree',
+      { depth: 12 },
+      5000,
+    );
+    if (res?.timedOut || res?.error || !Array.isArray(res?.nodes)) {
+      throw new Error(res?.error || (res?.timedOut ? 'AX snapshot timed out' : 'Empty AX tree'));
+    }
+    const candidates = [];
+    for (const node of res.nodes) {
+      if (!node || node.ignored || !node.backendDOMNodeId) continue;
+      const role = String(node.role?.value || '').toLowerCase();
+      const isInteractive = AX_INTERACTIVE_ROLES.has(role);
+      const isSemantic = AX_SEMANTIC_ROLES.has(role);
+      if (!isInteractive && !isSemantic) continue;
+      const cleanName = stripInvisible(node.name?.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!cleanName && !isInteractive) continue;
+      candidates.push({ node, role, isInteractive, cleanName });
+    }
+    const priorityOf = (item) => {
+      if (item.role === 'textbox' || item.role === 'searchbox' || item.role === 'combobox') return 0;
+      if (item.role === 'button' || item.role === 'checkbox' || item.role === 'radio' || item.role === 'switch') return 1;
+      if (item.isInteractive) return 2;
+      return 3;
+    };
+    candidates.sort((a, b) => priorityOf(a) - priorityOf(b));
+    const snapshotId = generateSnapshotId();
+    const nodeMap = new Map();
+    const outNodes = [];
+    const sliced = candidates.slice(0, MAX_AX_NODES);
+    for (let i = 0; i < sliced.length; i++) {
+      const { node, role, cleanName } = sliced[i];
+      const uid = `n${i + 1}`;
+      nodeMap.set(uid, {
+        backendDOMNodeId: node.backendDOMNodeId,
+        role,
+        name: cleanName,
+      });
+      const entry = { uid, role };
+      if (cleanName) entry.name = cleanName;
+      const isInputLike =
+        role === 'textbox' || role === 'searchbox' || role === 'combobox' || role === 'spinbutton';
+      if (isInputLike && !isSensitiveAxNode(node, cleanName)) {
+        const rawVal = node.value?.value;
+        if (typeof rawVal === 'string' && rawVal.length > 0) {
+          entry.value = stripInvisible(rawVal).slice(0, 80);
+        }
+      }
+      if (axPropValue(node, 'focused') === true) entry.focused = true;
+      if (axPropValue(node, 'disabled') === true) entry.disabled = true;
+      const checked = axPropValue(node, 'checked');
+      if (checked === 'true' || checked === true) entry.checked = true;
+      outNodes.push(entry);
+    }
+    axSnapshots.set(tabId, {
+      snapshotId,
+      origin: pageKey.origin,
+      pathname: pageKey.pathname,
+      createdAt: Date.now(),
+      nodes: nodeMap,
+    });
+    return {
+      source: 'ax_tree',
+      snapshotId,
+      tabId,
+      url: `${pageKey.origin}${pageKey.pathname}`,
+      totalNodes: candidates.length,
+      truncated: candidates.length > MAX_AX_NODES,
+      nodes: outNodes,
+    };
+  } finally {
+    releaseCdp(tabId);
+  }
+}
+
+async function resolveAxNode(tabId, tabUrl, snapshotId, uid) {
+  const snap = axSnapshots.get(tabId);
+  if (!snap || snap.snapshotId !== snapshotId) {
+    throw new Error('Stale or unknown snapshotId. Call browser_read(mode="snapshot") again.');
+  }
+  if (Date.now() - snap.createdAt > AX_SNAPSHOT_TTL_MS) {
+    axSnapshots.delete(tabId);
+    throw new Error('Snapshot expired. Call browser_read(mode="snapshot") again.');
+  }
+  const pageKey = pageKeyOf(tabUrl);
+  if (!pageKey || pageKey.origin !== snap.origin || pageKey.pathname !== snap.pathname) {
+    axSnapshots.delete(tabId);
+    throw new Error('Page navigated since snapshot. Call browser_read(mode="snapshot") again.');
+  }
+  const entry = snap.nodes.get(uid);
+  if (!entry) {
+    throw new Error(`Unknown uid "${uid}" in snapshot "${snapshotId}". Call browser_read(mode="snapshot") again.`);
+  }
+  // TOCTOU secondary verification against live AX tree before acting.
+  await acquireCdp(tabId);
+  try {
+    const verify = await sendCDPCommand(
+      tabId,
+      'Accessibility.getPartialAXTree',
+      { backendNodeId: entry.backendDOMNodeId, fetchRelatives: false },
+      3000,
+    );
+    if (verify?.timedOut || verify?.error || !Array.isArray(verify?.nodes) || !verify.nodes.length) {
+      axSnapshots.delete(tabId);
+      throw new Error('Target element is no longer available. Call browser_read(mode="snapshot") again.');
+    }
+    const live = verify.nodes[0];
+    const liveRole = String(live.role?.value || '').toLowerCase();
+    const liveName = stripInvisible(live.name?.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (live.ignored || liveRole !== entry.role || liveName !== entry.name) {
+      axSnapshots.delete(tabId);
+      throw new Error('Target element changed since snapshot. Call browser_read(mode="snapshot") again.');
+    }
+    return entry;
+  } finally {
+    releaseCdp(tabId);
+  }
 }
 
 // 三阶贝塞尔曲线算法 + 随机微小抖动 (Jitter)
@@ -88,115 +620,253 @@ function generateBezierPath(startX, startY, endX, endY, steps = 25) {
   return points;
 }
 
-// 辅助：校验 CDP 命令结果并在失败时抛出异常以触发降级逻辑
-function assertCDPResult(res, context) {
+// 辅助：校验 CDP 命令结果并在失败时抛出异常（携带 dispatched 标记防双发）
+function assertCDPResult(res, context, dispatched = false) {
   if (res && (res.error || res.timedOut)) {
-    throw new Error(`CDP ${context} 失败: ${res.error || 'timeout'}`);
+    const err = new Error(`CDP ${context} 失败: ${res.error || 'timeout'}`);
+    err.dispatched = dispatched;
+    throw err;
   }
 }
 
-// CDP 物理轨迹点击管道 (isTrusted === true)
-async function cdpPhysicalClick(tabId, targetX, targetY) {
-  await attachCDP(tabId);
-  await sendCDPCommand(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
-  try {
-    const startPos = { x: Math.floor(Math.random() * 300 + 100), y: Math.floor(Math.random() * 300 + 100) };
-    const path = generateBezierPath(startPos.x, startPos.y, targetX, targetY, 20 + Math.floor(Math.random() * 10));
+const CDP_KEY_DEFS = {
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' },
+  Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+  Escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+  Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+  Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
+  Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ', unmodifiedText: ' ' },
+  Home: { key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 },
+  End: { key: 'End', code: 'End', windowsVirtualKeyCode: 35 },
+  PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
+  PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
+};
+const CDP_KEY_ALIASES = { esc: 'Escape', del: 'Delete', ' ': 'Space' };
+const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
 
-    // 1. 模拟鼠标沿贝塞尔轨迹移动 (mouseMoved)
-    for (const pt of path) {
-      const moveRes = await sendCDPCommand(tabId, "Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: pt.x,
-        y: pt.y,
-        button: "none"
-      });
-      assertCDPResult(moveRes, 'mouseMoved');
-      await new Promise(r => setTimeout(r, Math.floor(Math.random() * 8 + 6)));
+function resolveCdpKeyDef(rawKey) {
+  if (typeof rawKey !== 'string' || !rawKey.length) return null;
+  if (CONTROL_CHAR_RE.test(rawKey)) return null;
+  const normalized = rawKey === ' ' ? 'Space' : (CDP_KEY_ALIASES[rawKey.trim().toLowerCase()] || rawKey.trim());
+  for (const name of Object.keys(CDP_KEY_DEFS)) {
+    if (name.toLowerCase() === normalized.toLowerCase()) {
+      return CDP_KEY_DEFS[name];
     }
+  }
+  if ([...normalized].length === 1) {
+    const ch = normalized;
+    const isAscii = ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) <= 0x7e;
+    let code = '';
+    let vk = 0;
+    if (isAscii) {
+      if (/[a-zA-Z]/.test(ch)) {
+        code = `Key${ch.toUpperCase()}`;
+        vk = ch.toUpperCase().charCodeAt(0);
+      } else if (/[0-9]/.test(ch)) {
+        code = `Digit${ch}`;
+        vk = ch.charCodeAt(0);
+      } else {
+        vk = ch.charCodeAt(0);
+      }
+    }
+    return { key: ch, ...(code ? { code } : {}), ...(vk ? { windowsVirtualKeyCode: vk } : {}), text: ch, unmodifiedText: ch, isChar: true };
+  }
+  return null;
+}
 
-    // 2. 模拟物理按下 (mousePressed)
-    const downRes = await sendCDPCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: targetX,
-      y: targetY,
-      button: "left",
-      clickCount: 1
-    });
-    assertCDPResult(downRes, 'mousePressed');
+async function cdpDispatchKeyRaw(tabId, def, stateRef) {
+  const downParams = {
+    type: 'rawKeyDown',
+    key: def.key,
+    ...(def.code ? { code: def.code } : {}),
+    ...(def.windowsVirtualKeyCode ? { windowsVirtualKeyCode: def.windowsVirtualKeyCode, nativeVirtualKeyCode: def.windowsVirtualKeyCode } : {}),
+  };
+  stateRef.dispatched = true;
+  const downRes = await sendCDPCommand(tabId, 'Input.dispatchKeyEvent', downParams, 2500);
+  assertCDPResult(downRes, 'rawKeyDown', true);
+  if (def.text) {
+    const charRes = await sendCDPCommand(
+      tabId,
+      'Input.dispatchKeyEvent',
+      { type: 'char', key: def.key, text: def.text, unmodifiedText: def.unmodifiedText || def.text },
+      2500,
+    );
+    assertCDPResult(charRes, 'char', true);
+  }
+  const upParams = {
+    type: 'keyUp',
+    key: def.key,
+    ...(def.code ? { code: def.code } : {}),
+    ...(def.windowsVirtualKeyCode ? { windowsVirtualKeyCode: def.windowsVirtualKeyCode, nativeVirtualKeyCode: def.windowsVirtualKeyCode } : {}),
+  };
+  const upRes = await sendCDPCommand(tabId, 'Input.dispatchKeyEvent', upParams, 2500);
+  assertCDPResult(upRes, 'keyUp', true);
+}
 
-    // 3. 模拟物理按压延迟 (Human Dwell Time: 65ms ~ 125ms)
-    await new Promise(r => setTimeout(r, Math.floor(Math.random() * 60 + 65)));
-
-    // 4. 模拟物理释放 (mouseReleased)
-    const upRes = await sendCDPCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: targetX,
-      y: targetY,
-      button: "left",
-      clickCount: 1
-    });
-    assertCDPResult(upRes, 'mouseReleased');
-
-    return { success: true, isTrusted: true, x: targetX, y: targetY };
-  } catch (err) {
+async function cdpDispatchKey(tabId, rawKey) {
+  const def = resolveCdpKeyDef(rawKey);
+  if (!def) {
+    const err = new Error(`不支持或不安全的按键: ${String(rawKey).slice(0, 32)} (已拦截组合键/控制字符)`);
+    err.dispatched = false;
+    err.blockedKey = true;
     throw err;
+  }
+  const stateRef = { dispatched: false };
+  await acquireCdp(tabId);
+  try {
+    return await withFocusEmulation(tabId, async () => {
+      if (def.isChar && def.key.charCodeAt(0) > 0x7e) {
+        stateRef.dispatched = true;
+        const insRes = await sendCDPCommand(tabId, 'Input.insertText', { text: def.key }, 2500);
+        assertCDPResult(insRes, 'insertText', true);
+      } else {
+        await cdpDispatchKeyRaw(tabId, def, stateRef);
+      }
+      return { success: true, isTrusted: true, key: def.key, dispatched: true };
+    });
+  } catch (err) {
+    if (err.dispatched === undefined) err.dispatched = stateRef.dispatched;
+    throw err;
+  } finally {
+    releaseCdp(tabId);
+  }
+}
+
+// CDP 物理点击管道 (isTrusted === true; fast 默认路径 < 60ms, humanLike 开启贝塞尔轨迹)
+async function cdpPhysicalClick(tabId, targetX, targetY, { humanLike = false } = {}) {
+  const stateRef = { dispatched: false };
+  await acquireCdp(tabId);
+  try {
+    return await withFocusEmulation(tabId, async () => {
+      if (humanLike) {
+        const startPos = { x: Math.floor(Math.random() * 300 + 100), y: Math.floor(Math.random() * 300 + 100) };
+        const path = generateBezierPath(startPos.x, startPos.y, targetX, targetY, 20 + Math.floor(Math.random() * 10));
+        for (const pt of path) {
+          const moveRes = await sendCDPCommand(tabId, 'Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: pt.x,
+            y: pt.y,
+            button: 'none',
+          });
+          assertCDPResult(moveRes, 'mouseMoved', false);
+          await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 8 + 6)));
+        }
+      } else {
+        const moveRes = await sendCDPCommand(tabId, 'Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: targetX,
+          y: targetY,
+          button: 'none',
+        });
+        assertCDPResult(moveRes, 'mouseMoved', false);
+      }
+
+      // Mark dispatched right before mousePressed so callers NEVER double-click via fallback.
+      stateRef.dispatched = true;
+      const downRes = await sendCDPCommand(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: targetX,
+        y: targetY,
+        button: 'left',
+        clickCount: 1,
+      });
+      assertCDPResult(downRes, 'mousePressed', true);
+
+      const dwellMs = humanLike ? Math.floor(Math.random() * 60 + 65) : 25;
+      await new Promise((r) => setTimeout(r, dwellMs));
+
+      const upRes = await sendCDPCommand(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: targetX,
+        y: targetY,
+        button: 'left',
+        clickCount: 1,
+      });
+      assertCDPResult(upRes, 'mouseReleased', true);
+
+      return { success: true, isTrusted: true, x: targetX, y: targetY, dispatched: true };
+    });
+  } catch (err) {
+    if (err.dispatched === undefined) err.dispatched = stateRef.dispatched;
+    throw err;
+  } finally {
+    releaseCdp(tabId);
   }
 }
 
 // CDP 模拟物理滚动 (mouseWheel)
 async function cdpPhysicalScroll(tabId, deltaY = 300) {
-  await attachCDP(tabId);
-  const steps = 4 + Math.floor(Math.random() * 3);
-  const chunkY = Math.floor(deltaY / steps);
-  for (let i = 0; i < steps; i++) {
-    await sendCDPCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x: 300,
-      y: 300,
-      deltaX: 0,
-      deltaY: chunkY
-    });
-    await new Promise(r => setTimeout(r, Math.floor(Math.random() * 150 + 200)));
+  await acquireCdp(tabId);
+  try {
+    const steps = 4 + Math.floor(Math.random() * 3);
+    const chunkY = Math.floor(deltaY / steps);
+    for (let i = 0; i < steps; i++) {
+      await sendCDPCommand(tabId, 'Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: 300,
+        y: 300,
+        deltaX: 0,
+        deltaY: chunkY,
+      });
+      await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 150 + 200)));
+    }
+  } finally {
+    releaseCdp(tabId);
   }
 }
 
-// CDP 模拟物理键盘按键与原生文本插入 (Input.dispatchKeyEvent / Input.insertText)
-async function cdpPhysicalType(tabId, text) {
-  await attachCDP(tabId);
-  await sendCDPCommand(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+// CDP 原生文本输入（兼容富文本/contenteditable/IME/CJK/Emoji 与换行符）
+async function cdpPhysicalType(tabId, text, { humanLike = false } = {}) {
+  const fullText = String(text ?? '').replace(/\r\n/g, '\n');
+  const stateRef = { dispatched: false };
+  await acquireCdp(tabId);
   try {
-    if (text.length <= 60) {
-      // 短文本（如姓名、邮箱、网址）：逐字派发原生物理按键事件，真实 isTrusted
-      for (let i = 0; i < text.length; i++) {
-        const char = text[i];
-        const downRes = await sendCDPCommand(tabId, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          text: char,
-          unmodifiedText: char
-        });
-        assertCDPResult(downRes, 'keyDown');
-        const upRes = await sendCDPCommand(tabId, "Input.dispatchKeyEvent", {
-          type: "keyUp"
-        });
-        assertCDPResult(upRes, 'keyUp');
-        const jitter = Math.floor(Math.random() * 25 + 20); // 20ms ~ 45ms 击键微延迟
-        await new Promise(r => setTimeout(r, jitter));
+    return await withFocusEmulation(tabId, async () => {
+      const lines = fullText.split('\n');
+      for (let li = 0; li < lines.length; li++) {
+        const segment = lines[li];
+        if (segment.length > 0) {
+          const isPureAscii = /^[\x20-\x7e]+$/.test(segment);
+          if (humanLike && isPureAscii && segment.length <= 60) {
+            for (let i = 0; i < segment.length; i++) {
+              const def = resolveCdpKeyDef(segment[i]);
+              if (def) {
+                await cdpDispatchKeyRaw(tabId, def, stateRef);
+              } else {
+                stateRef.dispatched = true;
+                const insRes = await sendCDPCommand(tabId, 'Input.insertText', { text: segment[i] }, 2500);
+                assertCDPResult(insRes, 'insertText', true);
+              }
+              await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 25 + 20)));
+            }
+          } else {
+            const chunkSize = humanLike ? 25 : 400;
+            for (let i = 0; i < segment.length; i += chunkSize) {
+              const chunk = segment.slice(i, i + chunkSize);
+              stateRef.dispatched = true;
+              const insRes = await sendCDPCommand(tabId, 'Input.insertText', { text: chunk }, 2500);
+              assertCDPResult(insRes, 'insertText', true);
+              if (humanLike && i + chunkSize < segment.length) {
+                await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 40 + 30)));
+              }
+            }
+          }
+        }
+        if (li < lines.length - 1) {
+          await cdpDispatchKeyRaw(tabId, CDP_KEY_DEFS.Enter, stateRef);
+        }
       }
-    } else {
-      // 长文本（评论正文）：分段模拟按键文本流注入，保留原生 isTrusted 输入管道与输入事件
-      const chunkSize = 25;
-      for (let i = 0; i < text.length; i += chunkSize) {
-        const chunk = text.slice(i, i + chunkSize);
-        const insRes = await sendCDPCommand(tabId, "Input.insertText", { text: chunk });
-        assertCDPResult(insRes, 'insertText');
-        const pause = Math.floor(Math.random() * 40 + 30); // 30ms ~ 70ms 块间延迟
-        await new Promise(r => setTimeout(r, pause));
-      }
-    }
-    return { success: true };
+      return { success: true, isTrusted: true, dispatched: stateRef.dispatched };
+    });
   } catch (err) {
+    if (err.dispatched === undefined) err.dispatched = stateRef.dispatched;
     throw err;
+  } finally {
+    releaseCdp(tabId);
   }
 }
 
@@ -231,59 +901,62 @@ const clampScale = (s) => (typeof s === 'number' && Number.isFinite(s) && s >= 0
 // 原生通过 CDP DevTools 协议获取按比例由浏览器内核硬件加速缩放的截图，完全免除页面注入 canvas 重新编码导致的 CPU 飙升与内存占用
 async function cdpCaptureScaledScreenshot(tabId, options = {}) {
   const { scale = 1, quality = 80, format = 'jpeg' } = options;
-  await attachCDP(tabId);
+  await acquireCdp(tabId);
+  try {
+    // 1. 获取目标视口真实尺寸与设备像素比
+    const r = await sendCDPCommand(tabId, 'Runtime.evaluate', {
+      expression: '({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1, x: window.scrollX || 0, y: window.scrollY || 0 })',
+      returnByValue: true
+    });
+    const v = r?.result?.value;
+    const vpWidth = Number(v?.width) || 1280;
+    const vpHeight = Number(v?.height) || 800;
+    const dpr = Number(v?.dpr) > 0 ? Number(v.dpr) : 1;
 
-  // 1. 获取目标视口真实尺寸与设备像素比
-  const r = await sendCDPCommand(tabId, 'Runtime.evaluate', {
-    expression: '({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1, x: window.scrollX || 0, y: window.scrollY || 0 })',
-    returnByValue: true
-  });
-  const v = r?.result?.value;
-  const vpWidth = Number(v?.width) || 1280;
-  const vpHeight = Number(v?.height) || 800;
-  const dpr = Number(v?.dpr) > 0 ? Number(v.dpr) : 1;
+    const physW = Math.round(vpWidth * dpr);
+    const physH = Math.round(vpHeight * dpr);
 
-  const physW = Math.round(vpWidth * dpr);
-  const physH = Math.round(vpHeight * dpr);
+    // 2. 求解最佳适配目标尺寸，限制在合理 Token 消耗和像素边长以内
+    const [frameWidth] = targetSize(physW, physH);
+    const s = clampScale(scale);
+    const wantW = Math.max(1, Math.round(frameWidth * s));
+    const wantH = Math.max(1, Math.round((physH * Math.min(1, frameWidth / physW)) * s));
 
-  // 2. 求解最佳适配目标尺寸，限制在合理 Token 消耗和像素边长以内
-  const [frameWidth] = targetSize(physW, physH);
-  const s = clampScale(scale);
-  const wantW = Math.max(1, Math.round(frameWidth * s));
-  const wantH = Math.max(1, Math.round((physH * Math.min(1, frameWidth / physW)) * s));
+    // 缩放系数直接传递给 DevTools Protocol clip.scale
+    const clipScale = Math.min(1, wantW / (vpWidth * dpr));
 
-  // 缩放系数直接传递给 DevTools Protocol clip.scale
-  const clipScale = Math.min(1, wantW / (vpWidth * dpr));
-
-  const params = {
-    format: format === 'png' ? 'png' : 'jpeg',
-    captureBeyondViewport: false,
-    fromSurface: true,
-    clip: {
-      x: Number(v?.x) || 0,
-      y: Number(v?.y) || 0,
-      width: vpWidth,
-      height: vpHeight,
-      scale: clipScale
+    const params = {
+      format: format === 'png' ? 'png' : 'jpeg',
+      captureBeyondViewport: false,
+      fromSurface: true,
+      clip: {
+        x: Number(v?.x) || 0,
+        y: Number(v?.y) || 0,
+        width: vpWidth,
+        height: vpHeight,
+        scale: clipScale
+      }
+    };
+    if (params.format === 'jpeg') {
+      params.quality = quality;
     }
-  };
-  if (params.format === 'jpeg') {
-    params.quality = quality;
-  }
 
-  const shot = await sendCDPCommand(tabId, 'Page.captureScreenshot', params);
-  if (!shot || !shot.data) {
-    throw new Error('CDP 未返回任何截图数据');
-  }
+    const shot = await sendCDPCommand(tabId, 'Page.captureScreenshot', params);
+    if (!shot || !shot.data) {
+      throw new Error('CDP 未返回任何截图数据');
+    }
 
-  return {
-    dataUrl: `data:image/${params.format};base64,${shot.data}`,
-    base64: shot.data,
-    format: params.format,
-    width: wantW,
-    height: wantH,
-    viewport: { width: vpWidth, height: vpHeight, dpr }
-  };
+    return {
+      dataUrl: `data:image/${params.format};base64,${shot.data}`,
+      base64: shot.data,
+      format: params.format,
+      width: wantW,
+      height: wantH,
+      viewport: { width: vpWidth, height: vpHeight, dpr }
+    };
+  } finally {
+    releaseCdp(tabId);
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -424,9 +1097,7 @@ function clearTabWatchdog(tabId) {
 // 标签被关闭时的自愈保护与清理
 chrome.tabs.onRemoved.addListener((closedTabId) => {
   clearTabWatchdog(closedTabId);
-  if (attachedTabs.has(closedTabId)) {
-    attachedTabs.delete(closedTabId);
-  }
+  clearCdpState(closedTabId);
   for (const [sid, sess] of isolatedTabSessions.entries()) {
     if (sess.tabId === closedTabId) {
       isolatedTabSessions.delete(sid);
@@ -434,6 +1105,27 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
     }
   }
 });
+
+// 导航变更时立即作废旧的 AX 快照；跨源导航时清空诊断缓冲（同源刷新保留）
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener((updatedTabId, changeInfo) => {
+    if (changeInfo && changeInfo.url) {
+      axSnapshots.delete(updatedTabId);
+      const state = diagBuffers.get(updatedTabId);
+      if (state) {
+        const nextKey = pageKeyOf(changeInfo.url);
+        if (!nextKey || (state.origin && nextKey.origin !== state.origin)) {
+          state.console = [];
+          state.network = [];
+          state.inFlight.clear();
+          state.activeNetReqs.clear();
+          state.origin = nextKey ? nextKey.origin : '';
+          notifyTabNetActivity(updatedTabId);
+        }
+      }
+    }
+  });
+}
 
 // 若任务标签弹出了子页面 (弹窗/新窗口)，自动吸纳进对应任务的专属隔离组
 chrome.tabs.onCreated.addListener(async (tab) => {
@@ -717,15 +1409,242 @@ async function resolveTabId(providedTabId) {
 }
 
 const MIN_TAB_LOAD_TIMEOUT_MS = 100;
-const MAX_TAB_LOAD_TIMEOUT_MS = 120000;
+const MAX_TAB_LOAD_TIMEOUT_MS = 30000;
 
-function clampActionTimeout(timeoutMs, fallbackMs = 25000) {
+function clampActionTimeout(timeoutMs, fallbackMs = 15000) {
   const n = Number(timeoutMs);
   if (!Number.isFinite(n) || n <= 0) return fallbackMs;
   const ms = Math.trunc(n);
   if (ms < MIN_TAB_LOAD_TIMEOUT_MS) return MIN_TAB_LOAD_TIMEOUT_MS;
   if (ms > MAX_TAB_LOAD_TIMEOUT_MS) return MAX_TAB_LOAD_TIMEOUT_MS;
   return ms;
+}
+
+async function waitForTabCondition(tabId, { mode, selector, text, timeoutMs = 10000 }) {
+  const safeTimeout = clampActionTimeout(timeoutMs, 10000);
+  const start = Date.now();
+  const deadline = start + safeTimeout;
+
+  const runOnce = async (remainingMs) => {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [mode, selector || '', text || '', remainingMs],
+      func: (m, sel, needle, limitMs) =>
+        new Promise((resolve) => {
+          const isVisible = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            const st = window.getComputedStyle(el);
+            return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+          };
+          const check = () => {
+            if (m === 'element') {
+              try {
+                const list = document.querySelectorAll(sel);
+                for (let i = 0; i < list.length; i++) {
+                  if (isVisible(list[i])) return true;
+                }
+              } catch {
+                return false;
+              }
+              return false;
+            }
+            if (m === 'text') {
+              if (!document.body || !needle) return false;
+              const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+              let node;
+              while ((node = walker.nextNode())) {
+                if (node.nodeValue && node.nodeValue.includes(needle) && isVisible(node.parentElement)) {
+                  return true;
+                }
+              }
+              return false;
+            }
+            return false;
+          };
+          if (check()) return resolve({ found: true, immediate: true });
+          let done = false;
+          const finish = (found) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            observer.disconnect();
+            resolve({ found });
+          };
+          const observer = new MutationObserver(() => {
+            if (check()) finish(true);
+          });
+          const root = document.documentElement || document.body;
+          if (!root) return resolve({ found: false });
+          observer.observe(root, {
+            childList: true,
+            subtree: true,
+            characterData: m === 'text',
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-hidden'],
+          });
+          const timer = setTimeout(() => finish(false), Math.max(50, limitMs));
+        }),
+    });
+    return res && res[0] ? res[0].result : { found: false };
+  };
+
+  let navRetried = false;
+  while (Date.now() < deadline) {
+    const remaining = Math.max(50, deadline - Date.now());
+    try {
+      const outcome = await runOnce(remaining);
+      if (outcome && outcome.found) {
+        return { success: true, found: true, via: 'mutation_observer', elapsed: Date.now() - start, tabId };
+      }
+      break;
+    } catch (err) {
+      // Page navigation can tear down the injected context; wait for load once and re-arm.
+      if (!navRetried && Date.now() + 100 < deadline) {
+        navRetried = true;
+        await waitForTabLoaded(tabId, Math.max(100, deadline - Date.now()));
+        continue;
+      }
+      throw new Error(`等待${mode === 'text' ? '文本' : `元素 [${selector}]`}失败: ${err?.message || 'context destroyed'}`);
+    }
+  }
+  throw new Error(`等待${mode === 'text' ? '文本' : `元素 [${selector}]`}超时 (${safeTimeout}ms)`);
+}
+
+async function waitForDomStable(tabId, { quietMs = 500, timeoutMs = 10000 }) {
+  const safeTimeout = clampActionTimeout(timeoutMs, 10000);
+  const start = Date.now();
+  const res = await chrome.scripting.executeScript({
+    target: { tabId },
+    args: [quietMs, safeTimeout],
+    func: (qMs, limitMs) =>
+      new Promise((resolve) => {
+        let done = false;
+        let quietTimer = null;
+        const finish = (idle) => {
+          if (done) return;
+          done = true;
+          clearTimeout(maxTimer);
+          clearTimeout(quietTimer);
+          observer.disconnect();
+          resolve({ idle });
+        };
+        const arm = () => {
+          clearTimeout(quietTimer);
+          if (document.readyState === 'complete') {
+            quietTimer = setTimeout(() => finish(true), qMs);
+          }
+        };
+        const observer = new MutationObserver(() => arm());
+        const root = document.documentElement || document.body;
+        if (root) {
+          observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+        }
+        if (document.readyState !== 'complete') {
+          window.addEventListener('load', arm, { once: true });
+        }
+        arm();
+        const maxTimer = setTimeout(() => finish(false), Math.max(qMs, limitMs));
+      }),
+  });
+  const outcome = res && res[0] ? res[0].result : { idle: false };
+  return {
+    success: true,
+    idle: Boolean(outcome?.idle),
+    timeout: !outcome?.idle,
+    via: 'dom_stable_fallback',
+    elapsed: Date.now() - start,
+    tabId,
+  };
+}
+
+async function waitForTabIdle(tabId, timeoutMs = 10000, quietMs = 500) {
+  const safeTimeout = clampActionTimeout(timeoutMs, 10000);
+  const start = Date.now();
+  let acquired = false;
+  let addedIdleFlag = false;
+  let state = null;
+  try {
+    await acquireCdp(tabId);
+    acquired = true;
+    const tab = await chrome.tabs.get(tabId);
+    const pageKey = pageKeyOf(tab?.pendingUrl || tab?.url || '');
+    state = getDiagState(tabId, pageKey ? pageKey.origin : '');
+    if (!state.enabled.has('Network') && !state.enabled.has('NetworkIdle')) {
+      const enableRes = await sendCDPCommand(tabId, 'Network.enable', {}, 2500);
+      if (enableRes?.timedOut || enableRes?.error) {
+        throw new Error(enableRes?.error || 'Network.enable timed out');
+      }
+      state.enabled.add('NetworkIdle');
+      addedIdleFlag = true;
+    }
+    const idleResult = await new Promise((resolve) => {
+      let done = false;
+      let quietTimer = null;
+      let staleTimer = null;
+      let maxTimer = null;
+      let unregister = () => {};
+      const finish = (payload) => {
+        if (done) return;
+        done = true;
+        clearTimeout(quietTimer);
+        clearTimeout(staleTimer);
+        clearTimeout(maxTimer);
+        unregister();
+        resolve(payload);
+      };
+      const scheduleQuietCheck = () => {
+        clearTimeout(quietTimer);
+        clearTimeout(staleTimer);
+        const activeCount = countActiveNetReqs(state);
+        if (activeCount === 0) {
+          quietTimer = setTimeout(() => {
+            if (countActiveNetReqs(state) === 0) {
+              finish({ idle: true, timeout: false });
+            } else {
+              scheduleQuietCheck();
+            }
+          }, quietMs);
+        } else {
+          // Single-shot wake-up when oldest active request crosses IDLE_STALE_REQ_MS.
+          let oldestTs = Date.now();
+          for (const meta of state.activeNetReqs.values()) {
+            if (meta && meta.startTs < oldestTs) oldestTs = meta.startTs;
+          }
+          const waitMs = Math.max(50, IDLE_STALE_REQ_MS - (Date.now() - oldestTs) + 25);
+          staleTimer = setTimeout(scheduleQuietCheck, waitMs);
+        }
+      };
+      unregister = registerTabWaiter(tabId, {
+        onNetActivity: scheduleQuietCheck,
+        onCancel: (reason) => finish({ idle: false, timeout: false, cancelled: true, reason }),
+      });
+      maxTimer = setTimeout(() => finish({ idle: false, timeout: true }), safeTimeout);
+      scheduleQuietCheck();
+    });
+    if (idleResult.cancelled) {
+      return await waitForDomStable(tabId, { quietMs, timeoutMs: Math.max(100, safeTimeout - (Date.now() - start)) });
+    }
+    return {
+      success: true,
+      idle: Boolean(idleResult.idle),
+      timeout: Boolean(idleResult.timeout),
+      via: 'cdp_network_idle',
+      elapsed: Date.now() - start,
+      tabId,
+    };
+  } catch {
+    return await waitForDomStable(tabId, { quietMs, timeoutMs: Math.max(100, safeTimeout - (Date.now() - start)) });
+  } finally {
+    if (addedIdleFlag && state) {
+      state.enabled.delete('NetworkIdle');
+      if (!state.enabled.has('Network')) {
+        state.activeNetReqs.clear();
+      }
+    }
+    if (acquired) releaseCdp(tabId);
+  }
 }
 
 function waitForTabLoaded(tabId, timeoutMs = 25000) {
@@ -779,8 +1698,8 @@ function waitForTabLoaded(tabId, timeoutMs = 25000) {
 const WEB_ORIGINS = ['http://*/*', 'https://*/*'];
 const REMOTE_ACTIONS = new Set([
   'open_sidepanel', 'create_tab', 'close_tab', 'navigate', 'click', 'type',
-  'screenshot', 'getElements', 'scroll', 'keypress', 'waitForElement',
-  'waitForLoad', 'getActiveTab', 'getTabContent', 'listTabs', 'cleanup_context',
+  'screenshot', 'getElements', 'getAxSnapshot', 'getDiagnostics', 'scroll', 'keypress', 'waitForElement',
+  'waitForText', 'waitForIdle', 'waitForLoad', 'getActiveTab', 'getTabContent', 'listTabs', 'cleanup_context',
   'keep_video_playing', 'highlight', 'clear_highlight',
 ]);
 const NO_TAB_ACTIONS = new Set(['open_sidepanel', 'listTabs', 'cleanup_context', 'create_tab']);
@@ -912,14 +1831,68 @@ async function handleBackgroundAction(action, data = {}) {
     }
   }
 
-  // 6.4 模拟真实点击 (支持指定 tabId，优先 CDP 物理轨迹，降级 DOM 点击)
+  // 6.4 模拟真实点击 (支持 uid+snapshotId 二次校验、遮挡检测、dispatched 防双发，优先 CDP 物理点击)
   if (action === 'click') {
     const targetTabId = await resolveTabId(data.tabId);
     refreshTabWatchdog(targetTabId);
-    const { selector, text } = data;
+    const { selector, text, uid, snapshotId, humanLike = false } = data;
+    if (uid) {
+      if (!snapshotId) throw new Error('使用 uid 点击时必须提供 snapshotId');
+      const tab = await chrome.tabs.get(targetTabId);
+      const entry = await resolveAxNode(targetTabId, tab.pendingUrl || tab.url || '', snapshotId, uid);
+      await acquireCdp(targetTabId);
+      try {
+        await sendCDPCommand(targetTabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const boxRes = await sendCDPCommand(targetTabId, 'DOM.getBoxModel', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const contentQuad = boxRes?.model?.content;
+        const resolved = await sendCDPCommand(targetTabId, 'DOM.resolveNode', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const objectId = resolved?.object?.objectId;
+        if (Array.isArray(contentQuad) && contentQuad.length >= 8) {
+          const x = Math.round((contentQuad[0] + contentQuad[2] + contentQuad[4] + contentQuad[6]) / 4);
+          const y = Math.round((contentQuad[1] + contentQuad[3] + contentQuad[5] + contentQuad[7]) / 4);
+          // Hit-test occlusion check before firing a trusted mousePressed.
+          if (objectId) {
+            const occRes = await sendCDPCommand(
+              targetTabId,
+              'Runtime.callFunctionOn',
+              {
+                objectId,
+                arguments: [{ value: x }, { value: y }],
+                functionDeclaration: 'function(px, py){ const hit = document.elementFromPoint(px, py); if (!hit || hit === this || this.contains(hit)) return { occluded: false }; return { occluded: true, by: hit.tagName ? hit.tagName.toLowerCase() : "overlay" }; }',
+                returnByValue: true,
+              },
+              2000,
+            );
+            if (occRes?.result?.value?.occluded) {
+              throw new Error(`Target occluded by <${occRes.result.value.by}>. Dismiss overlay or re-snapshot.`);
+            }
+          }
+          try {
+            const cdpRes = await cdpPhysicalClick(targetTabId, x, y, { humanLike: Boolean(humanLike) });
+            if (cdpRes && cdpRes.success) return { success: true, tabId: targetTabId, via: 'cdp_ax_uid', isTrusted: true };
+          } catch (cdpErr) {
+            if (cdpErr?.dispatched) {
+              throw new Error(`Click partially dispatched via CDP (${cdpErr.message}); refused synthetic fallback to prevent double-click.`);
+            }
+          }
+        }
+        if (!objectId) throw new Error('无法解析目标节点。请重新调用 browser_read(mode="snapshot")。');
+        const clickRes = await sendCDPCommand(
+          targetTabId,
+          'Runtime.callFunctionOn',
+          { objectId, functionDeclaration: 'function(){ this.scrollIntoView({ block: "center", behavior: "instant" }); this.click(); return true; }', returnByValue: true },
+          2500,
+        );
+        if (clickRes?.error) throw new Error(clickRes.error);
+        return { success: true, tabId: targetTabId, via: 'dom_ax_uid' };
+      } finally {
+        releaseCdp(targetTabId);
+      }
+    }
     if (!selector && !text) throw new Error('缺少 selector 或 text 参数');
 
     let clickSuccess = false;
+    let cdpVia = 'dom_fallback';
     try {
       const [{ result: coords }] = await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
@@ -933,18 +1906,37 @@ async function handleBackgroundAction(action, data = {}) {
             el = candidates[candidates.length - 1] || null;
           }
           if (!el) return null;
-          // 使用 instant 滚动确保 getBoundingClientRect 获取的是滚动完成后的准确坐标
           el.scrollIntoView({ block: 'center', behavior: 'instant' });
           const rect = el.getBoundingClientRect();
-          return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+          const x = Math.round(rect.left + rect.width / 2);
+          const y = Math.round(rect.top + rect.height / 2);
+          const hit = document.elementFromPoint(x, y);
+          if (hit && hit !== el && !el.contains(hit)) {
+            return { occluded: true, by: hit.tagName ? hit.tagName.toLowerCase() : 'overlay' };
+          }
+          return { x, y, occluded: false };
         },
         args: [selector || null, text || null]
       });
-      if (coords) {
-        const cdpRes = await cdpPhysicalClick(targetTabId, coords.x, coords.y);
-        if (cdpRes && cdpRes.success) clickSuccess = true;
+      if (coords?.occluded) {
+        throw Object.assign(
+          new Error(`Target occluded by <${coords.by}>. Dismiss overlay or re-snapshot.`),
+          { occluded: true },
+        );
       }
-    } catch (e) {}
+      if (coords) {
+        const cdpRes = await cdpPhysicalClick(targetTabId, coords.x, coords.y, { humanLike: Boolean(humanLike) });
+        if (cdpRes && cdpRes.success) {
+          clickSuccess = true;
+          cdpVia = 'cdp_input';
+        }
+      }
+    } catch (e) {
+      if (e?.occluded) throw e;
+      if (e?.dispatched) {
+        throw new Error(`Click partially dispatched via CDP (${e.message}); refused synthetic fallback to prevent double-click.`);
+      }
+    }
 
     if (!clickSuccess) {
       await chrome.scripting.executeScript({
@@ -966,27 +1958,80 @@ async function handleBackgroundAction(action, data = {}) {
         args: [selector || null, text || null]
       });
     }
-    return { success: true, tabId: targetTabId };
+    return { success: true, tabId: targetTabId, via: cdpVia, ...(cdpVia === 'cdp_input' ? { isTrusted: true } : {}) };
   }
 
-  // 6.5 模拟真实输入 (支持指定后台 tabId：开启 CDP 焦点模拟并在输入后核验值，未落入时自动降级原生 Setter)
+  // 6.5 模拟真实输入 (优先 CDP Input.insertText/dispatchKeyEvent 兼容富文本/IME，敏感字段免回读)
   if (action === 'type') {
     const targetTabId = await resolveTabId(data.tabId);
     refreshTabWatchdog(targetTabId);
-    const { selector, text, humanLike = true } = data;
+    const { selector, text, uid, snapshotId, humanLike = false } = data;
     const expectedText = text || '';
+    if (uid) {
+      if (!snapshotId) throw new Error('使用 uid 输入时必须提供 snapshotId');
+      const tab = await chrome.tabs.get(targetTabId);
+      const entry = await resolveAxNode(targetTabId, tab.pendingUrl || tab.url || '', snapshotId, uid);
+      await acquireCdp(targetTabId);
+      try {
+        await sendCDPCommand(targetTabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const focusRes = await sendCDPCommand(targetTabId, 'DOM.focus', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        if (focusRes?.error) throw new Error(focusRes.error);
+        try {
+          await cdpPhysicalType(targetTabId, expectedText, { humanLike: Boolean(humanLike) });
+          return { success: true, tabId: targetTabId, isCdp: true, isTrusted: true, via: 'cdp_ax_uid' };
+        } catch (cdpErr) {
+          if (cdpErr?.dispatched) {
+            throw new Error(`Type partially dispatched via CDP (${cdpErr.message}); refused fallback to avoid duplicate input.`);
+          }
+        }
+        const resolved = await sendCDPCommand(targetTabId, 'DOM.resolveNode', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const objectId = resolved?.object?.objectId;
+        if (!objectId) throw new Error('无法解析输入节点。请重新调用 browser_read(mode="snapshot")。');
+        const setRes = await sendCDPCommand(
+          targetTabId,
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            arguments: [{ value: expectedText }],
+            functionDeclaration: 'function(val){ this.focus(); if(this.isContentEditable){ this.textContent = val; } else { const proto = this.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set; if(setter) setter.call(this, val); else this.value = val; } this.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: val })); this.dispatchEvent(new Event("change", { bubbles: true })); return true; }',
+            returnByValue: true,
+          },
+          2500,
+        );
+        if (setRes?.error) throw new Error(setRes.error);
+        return { success: true, tabId: targetTabId, isCdp: false, via: 'dom_ax_uid' };
+      } finally {
+        releaseCdp(targetTabId);
+      }
+    }
     if (!selector) throw new Error('缺少 selector 参数');
 
-    await chrome.scripting.executeScript({
+    const [{ result: prep }] = await chrome.scripting.executeScript({
       target: { tabId: targetTabId },
       func: (sel, clearFirst) => {
         const el = document.querySelector(sel);
         if (!el) throw new Error('未找到输入框: ' + sel);
         el.scrollIntoView({ block: 'center', behavior: 'instant' });
         el.focus();
+        const tp = (el.getAttribute('type') || '').toLowerCase();
+        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        const meta = `${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`;
+        const sensitive =
+          tp === 'password' ||
+          /password|cc-|one-time-code/.test(ac) ||
+          /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i.test(meta);
         if (clearFirst) {
           if (el.isContentEditable) {
-            el.textContent = '';
+            try {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+              document.execCommand('delete', false);
+            } catch {
+              el.textContent = '';
+            }
           } else if ('value' in el && el.value) {
             const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -995,26 +2040,34 @@ async function handleBackgroundAction(action, data = {}) {
             el.dispatchEvent(new Event('input', { bubbles: true }));
           }
         }
+        return { sensitive, isContentEditable: Boolean(el.isContentEditable) };
       },
       args: [selector, Boolean(humanLike)]
     });
 
     let typedByCdp = false;
-    if (humanLike) {
-      try {
-        await cdpPhysicalType(targetTabId, expectedText);
+    try {
+      await cdpPhysicalType(targetTabId, expectedText, { humanLike: Boolean(humanLike) });
+      if (prep?.sensitive || prep?.isContentEditable) {
+        // Never read back sensitive input values; rich-text editors may normalize whitespace/markup.
+        typedByCdp = true;
+      } else {
         const verifyRes = await chrome.scripting.executeScript({
           target: { tabId: targetTabId },
           func: (sel) => {
             const el = document.querySelector(sel);
             if (!el) return null;
-            return el.isContentEditable ? (el.innerText || el.textContent || '') : String(el.value ?? '');
+            return 'value' in el ? String(el.value ?? '') : (el.innerText || el.textContent || '');
           },
           args: [selector]
         });
         const actualVal = verifyRes && verifyRes[0] ? verifyRes[0].result : null;
-        typedByCdp = actualVal === expectedText;
-      } catch (e) {}
+        typedByCdp = actualVal === expectedText || (actualVal !== null && actualVal.endsWith(expectedText));
+      }
+    } catch (e) {
+      if (e?.dispatched) {
+        throw new Error(`Type partially dispatched via CDP (${e.message}); refused fallback to avoid duplicate input.`);
+      }
     }
 
     if (!typedByCdp) {
@@ -1041,7 +2094,13 @@ async function handleBackgroundAction(action, data = {}) {
         args: [selector, expectedText]
       });
     }
-    return { success: true, tabId: targetTabId, isCdp: typedByCdp };
+    return {
+      success: true,
+      tabId: targetTabId,
+      isCdp: typedByCdp,
+      via: typedByCdp ? 'cdp_input' : 'dom_fallback',
+      ...(typedByCdp ? { isTrusted: true } : {}),
+    };
   }
 
   // 6.6 CDP 原生硬件加速截屏 (原生支持后台 Tab，免去前台激活)
@@ -1116,7 +2175,14 @@ async function handleBackgroundAction(action, data = {}) {
           if (sel) entry.selector = sel;
           const label = (el.innerText || el.getAttribute('aria-label') || el.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 60);
           if (label) entry.text = label;
-          if ('value' in el && typeof el.value === 'string' && el.value.length > 0) {
+          const tp = (el.getAttribute('type') || '').toLowerCase();
+          const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+          const meta = `${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`;
+          const isSensitive =
+            tp === 'password' ||
+            /password|cc-|one-time-code/.test(ac) ||
+            /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i.test(meta);
+          if (!isSensitive && 'value' in el && typeof el.value === 'string' && el.value.length > 0) {
             entry.value = el.value.slice(0, 80);
           }
           return entry;
@@ -1124,6 +2190,81 @@ async function handleBackgroundAction(action, data = {}) {
       }
     });
     return results && results[0] ? results[0].result : [];
+  }
+
+  // 6.7b 提取 CDP 无障碍树快照 + 稳定 uid / snapshotId (DevTools 占用时优雅降级 dom_fallback)
+  if (action === 'getAxSnapshot') {
+    const targetTabId = await resolveTabId(data.tabId);
+    refreshTabWatchdog(targetTabId);
+    const tab = await chrome.tabs.get(targetTabId);
+    const tabUrl = tab.pendingUrl || tab.url || '';
+    if (!isSafeWebUrl(tabUrl, { allowEmpty: false })) {
+      throw new Error(`Cannot inspect restricted browser page (${tabUrl.split('?')[0].slice(0, 80)})`);
+    }
+    try {
+      return await buildAxSnapshot(targetTabId, tabUrl);
+    } catch (cdpErr) {
+      const elements = await handleBackgroundAction('getElements', { tabId: targetTabId });
+      const pageKey = pageKeyOf(tabUrl);
+      return {
+        source: 'dom_fallback',
+        tabId: targetTabId,
+        url: pageKey ? `${pageKey.origin}${pageKey.pathname}` : '',
+        fallbackReason: String(cdpErr?.message || 'CDP unavailable').slice(0, 120),
+        nodes: Array.isArray(elements) ? elements : [],
+      };
+    }
+  }
+
+  // 6.7c 被动只读 Console / Network 诊断（双层脱敏 + 跨源隔离 + 绝不采集 Body/Auth 头）
+  if (action === 'getDiagnostics') {
+    const kind = data.kind === 'network' ? 'network' : 'console';
+    const targetTabId = await resolveTabId(data.tabId);
+    refreshTabWatchdog(targetTabId);
+    const tab = await chrome.tabs.get(targetTabId);
+    const tabUrl = tab.pendingUrl || tab.url || '';
+    if (!isSafeWebUrl(tabUrl, { allowEmpty: false })) {
+      throw new Error(`Cannot inspect restricted browser page (${stripUrlQuery(tabUrl)})`);
+    }
+    const pageKey = pageKeyOf(tabUrl);
+    const domain = kind === 'network' ? 'Network' : 'Runtime';
+    try {
+      await acquireCdp(targetTabId);
+      const state = getDiagState(targetTabId, pageKey ? pageKey.origin : '');
+      let enabledNow = false;
+      try {
+        if (!state.enabled.has(domain)) {
+          const enableRes = await sendCDPCommand(targetTabId, `${domain}.enable`, {}, 3000);
+          if (enableRes?.timedOut || enableRes?.error) {
+            throw new Error(enableRes?.error || `${domain}.enable timed out`);
+          }
+          state.enabled.add(domain);
+          enabledNow = true;
+        }
+        const entries = (kind === 'network' ? state.network : state.console).slice(-MAX_DIAG_ENTRIES);
+        return {
+          source: 'cdp',
+          kind,
+          tabId: targetTabId,
+          url: pageKey ? `${pageKey.origin}${pageKey.pathname}` : '',
+          enabledNow,
+          ...(enabledNow
+            ? { note: 'Capture started now; reload or trigger the action to record new events.' }
+            : {}),
+          entries,
+        };
+      } finally {
+        releaseCdp(targetTabId);
+      }
+    } catch (cdpErr) {
+      return {
+        source: 'unavailable',
+        kind,
+        tabId: targetTabId,
+        reason: redactDiagnosticText(cdpErr?.message || 'CDP unavailable').slice(0, 120),
+        entries: [],
+      };
+    }
   }
 
   // 6.8 模拟物理滚动
@@ -1144,26 +2285,60 @@ async function handleBackgroundAction(action, data = {}) {
     return { success: true, tabId: targetTabId };
   }
 
-  // 6.9 键盘按键模拟
+  // 6.9 键盘按键模拟 (严格白名单 + 优先 CDP 真实按键 + dispatched 防双发)
   if (action === 'keypress') {
     const targetTabId = await resolveTabId(data.tabId);
     refreshTabWatchdog(targetTabId);
-    const { key, selector } = data;
+    const { key, selector, uid, snapshotId } = data;
+    const def = resolveCdpKeyDef(key);
+    if (!def) {
+      throw new Error(`不支持或不安全的按键: ${String(key || '').slice(0, 32)} (已拦截组合键/控制字符)`);
+    }
+    if (uid) {
+      if (!snapshotId) throw new Error('使用 uid 按键时必须提供 snapshotId');
+      const tab = await chrome.tabs.get(targetTabId);
+      const entry = await resolveAxNode(targetTabId, tab.pendingUrl || tab.url || '', snapshotId, uid);
+      await acquireCdp(targetTabId);
+      try {
+        await sendCDPCommand(targetTabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        const focusRes = await sendCDPCommand(targetTabId, 'DOM.focus', { backendNodeId: entry.backendDOMNodeId }, 2500);
+        if (focusRes?.error) throw new Error(focusRes.error);
+      } finally {
+        releaseCdp(targetTabId);
+      }
+    } else if (selector) {
+      await chrome.scripting.executeScript({
+        target: { tabId: targetTabId },
+        func: (sel) => {
+          const target = document.querySelector(sel);
+          if (!target) throw new Error('未找到按键目标元素');
+          if (typeof target.focus === 'function') target.focus();
+        },
+        args: [selector],
+      });
+    }
+    try {
+      const cdpRes = await cdpDispatchKey(targetTabId, def.key);
+      return { success: true, tabId: targetTabId, via: 'cdp_input', isTrusted: true, key: cdpRes.key };
+    } catch (cdpErr) {
+      if (cdpErr?.blockedKey) throw cdpErr;
+      if (cdpErr?.dispatched) {
+        throw new Error(`Keypress partially dispatched via CDP (${cdpErr.message}); refused synthetic fallback.`);
+      }
+    }
     await chrome.scripting.executeScript({
       target: { tabId: targetTabId },
-      func: (k, sel) => {
+      func: (k, vk, codeName, sel) => {
         const target = sel ? document.querySelector(sel) : document.activeElement || document.body;
         if (!target) throw new Error('未找到按键目标元素');
         if (typeof target.focus === 'function') target.focus();
-        const keyMap = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Space: 32, ' ': 32 };
-        const code = keyMap[k] || 0;
         const init = {
           key: k,
-          code: k === ' ' ? 'Space' : k,
-          keyCode: code,
-          which: code,
+          code: codeName || k,
+          keyCode: vk || 0,
+          which: vk || 0,
           bubbles: true,
-          cancelable: true
+          cancelable: true,
         };
         target.dispatchEvent(new KeyboardEvent('keydown', init));
         if (k === 'Enter' || (typeof k === 'string' && k.length === 1)) {
@@ -1171,30 +2346,34 @@ async function handleBackgroundAction(action, data = {}) {
         }
         target.dispatchEvent(new KeyboardEvent('keyup', init));
       },
-      args: [key, selector || null]
+      args: [def.key, def.windowsVirtualKeyCode || 0, def.code || def.key, selector || null],
     });
-    return { success: true, tabId: targetTabId };
+    return { success: true, tabId: targetTabId, via: 'dom_fallback', key: def.key };
   }
 
-  // 6.10 等待特定元素出现
+  // 6.10 事件驱动等待特定可见元素出现 (MutationObserver + 导航自愈，零 400ms 轮询)
   if (action === 'waitForElement') {
     const targetTabId = await resolveTabId(data.tabId);
     refreshTabWatchdog(targetTabId);
     const { selector, timeout = 10000 } = data;
-    const safeTimeout = clampActionTimeout(timeout, 10000);
-    const start = Date.now();
-    while (Date.now() - start < safeTimeout) {
-      const res = await chrome.scripting.executeScript({
-        target: { tabId: targetTabId },
-        func: (sel) => !!document.querySelector(sel),
-        args: [selector]
-      });
-      if (res && res[0] && res[0].result) {
-        return { success: true, found: true, elapsed: Date.now() - start, tabId: targetTabId };
-      }
-      await new Promise(r => setTimeout(r, 400));
-    }
-    throw new Error(`等待元素 [${selector}] 超时 (${safeTimeout}ms)`);
+    if (!selector) throw new Error('waitForElement 缺少 selector 参数');
+    return await waitForTabCondition(targetTabId, { mode: 'element', selector, timeoutMs: timeout });
+  }
+
+  // 6.10b 事件驱动等待特定可见文本出现 (仅返回布尔状态，不回传页面正文)
+  if (action === 'waitForText') {
+    const targetTabId = await resolveTabId(data.tabId);
+    refreshTabWatchdog(targetTabId);
+    const { text, timeout = 10000 } = data;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('waitForText 缺少 text 参数');
+    return await waitForTabCondition(targetTabId, { mode: 'text', text: text.trim().slice(0, 200), timeoutMs: timeout });
+  }
+
+  // 6.10c 事件驱动等待网络/DOM 空闲 (CDP activeNetReqs 安静窗口 + DevTools 冲突降级 DOM 稳定)
+  if (action === 'waitForIdle') {
+    const targetTabId = await resolveTabId(data.tabId);
+    refreshTabWatchdog(targetTabId);
+    return await waitForTabIdle(targetTabId, data.timeout || 10000, 500);
   }
 
   // 6.11 等待页面加载完成

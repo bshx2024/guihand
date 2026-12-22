@@ -28,6 +28,48 @@ const BROWSER_ACTIONS = [
   "scroll",
   "keypress",
 ];
+const BROWSER_WAIT_MODES = ["load", "element", "text", "idle"];
+const MIN_WAIT_TIMEOUT_MS = 100;
+const MAX_WAIT_TIMEOUT_MS = 30_000;
+const CANONICAL_BROWSER_KEYS = new Map([
+  ["enter", "Enter"],
+  ["tab", "Tab"],
+  ["escape", "Escape"],
+  ["esc", "Escape"],
+  ["backspace", "Backspace"],
+  ["delete", "Delete"],
+  ["del", "Delete"],
+  ["space", "Space"],
+  [" ", "Space"],
+  ["home", "Home"],
+  ["end", "End"],
+  ["pageup", "PageUp"],
+  ["pagedown", "PageDown"],
+  ["arrowup", "ArrowUp"],
+  ["arrowdown", "ArrowDown"],
+  ["arrowleft", "ArrowLeft"],
+  ["arrowright", "ArrowRight"],
+]);
+const UNSAFE_KEY_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+
+function normalizeBrowserKey(rawKey) {
+  if (typeof rawKey !== "string" || !rawKey.length) return null;
+  if (UNSAFE_KEY_CHAR_RE.test(rawKey)) return null;
+  const trimmed = rawKey === " " ? " " : rawKey.trim();
+  if (!trimmed.length) return null;
+  const mapped = CANONICAL_BROWSER_KEYS.get(trimmed.toLowerCase());
+  if (mapped) return mapped;
+  if ([...trimmed].length === 1) {
+    return trimmed;
+  }
+  return null;
+}
+
+function clampWaitTimeout(timeout, fallback = 10_000) {
+  const n = Number(timeout);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(MIN_WAIT_TIMEOUT_MS, Math.min(MAX_WAIT_TIMEOUT_MS, Math.trunc(n)));
+}
 
 function normalizeBaseUrl(url) {
   const raw = String(
@@ -96,19 +138,61 @@ function sanitizeBrowserSteps(steps) {
         `Unsupported browser action "${step.action}". Allowed: ${BROWSER_ACTIONS.join(", ")}.`,
       );
     }
-    if (step.action === "wait" && step.mode === "element" && !step.selector) {
-      throw Error('Browser step "wait" with mode="element" requires selector.');
+    if (step.action === "wait") {
+      if (step.mode !== undefined && !BROWSER_WAIT_MODES.includes(step.mode)) {
+        throw Error(
+          `Unsupported browser wait mode "${step.mode}". Allowed: ${BROWSER_WAIT_MODES.join(", ")}.`,
+        );
+      }
+      if (step.mode === "element" && !step.selector) {
+        throw Error('Browser step "wait" with mode="element" requires selector.');
+      }
+      if (step.mode === "text" && (typeof step.text !== "string" || !step.text.trim())) {
+        throw Error('Browser step "wait" with mode="text" requires non-empty text.');
+      }
     }
     const clean = { action: step.action };
     if (step.tabId !== undefined) clean.tabId = step.tabId;
     if (step.url !== undefined) clean.url = step.url;
     if (step.selector !== undefined) clean.selector = step.selector;
-    if (step.text !== undefined) clean.text = step.text;
+    if (step.uid !== undefined) {
+      if (typeof step.uid !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(step.uid)) {
+        throw Error('Browser step "uid" must be a short alphanumeric ID from browser_read(mode="snapshot").');
+      }
+      clean.uid = step.uid;
+    }
+    if (step.snapshotId !== undefined) {
+      if (typeof step.snapshotId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(step.snapshotId)) {
+        throw Error('Browser step "snapshotId" must be a valid ID from browser_read(mode="snapshot").');
+      }
+      clean.snapshotId = step.snapshotId;
+    }
+    if (step.uid && !step.snapshotId) {
+      throw Error('Browser step using "uid" also requires "snapshotId" from browser_read(mode="snapshot").');
+    }
+    if (step.text !== undefined) {
+      clean.text = step.action === "wait" ? String(step.text).trim().slice(0, 200) : step.text;
+    }
     if (step.direction !== undefined) clean.direction = step.direction;
     if (step.amount !== undefined) clean.amount = step.amount;
-    if (step.key !== undefined) clean.key = step.key;
+    if (step.action === "keypress") {
+      const safeKey = normalizeBrowserKey(step.key);
+      if (!safeKey) {
+        throw Error(
+          `Unsupported or unsafe keypress "${step.key}". Allowed: Enter, Tab, Escape, Backspace, Delete, Space, Home, End, PageUp, PageDown, Arrow*, or a single printable character (shortcuts/chords blocked).`,
+        );
+      }
+      clean.key = safeKey;
+    } else if (step.key !== undefined) {
+      clean.key = step.key;
+    }
     if (step.mode !== undefined) clean.mode = step.mode;
-    if (step.timeout !== undefined) clean.timeout = step.timeout;
+    if (step.timeout !== undefined) {
+      if (typeof step.timeout !== "number" || !Number.isFinite(step.timeout)) {
+        throw Error('Browser step "timeout" must be a finite number (ms).');
+      }
+      clean.timeout = clampWaitTimeout(step.timeout);
+    }
     if (step.humanLike !== undefined) clean.humanLike = Boolean(step.humanLike);
     return clean;
   });
@@ -117,19 +201,33 @@ function sanitizeBrowserSteps(steps) {
 function mapStepToExtensionAction(step) {
   const { action, ...rest } = step;
   if (action === "wait") {
-    const useElement =
-      rest.mode === "element" || (!rest.mode && Boolean(rest.selector));
-    if (useElement) {
+    const mode = rest.mode || (rest.selector ? "element" : rest.text ? "text" : "load");
+    if (mode === "element") {
       if (!rest.selector) {
         throw Error('Browser action "wait" in element mode requires selector.');
       }
       const data = { selector: rest.selector };
-      if (rest.timeout !== undefined) data.timeout = rest.timeout;
+      if (rest.timeout !== undefined) data.timeout = clampWaitTimeout(rest.timeout, 10_000);
       if (rest.tabId !== undefined) data.tabId = rest.tabId;
       return { actionName: "waitForElement", data };
     }
+    if (mode === "text") {
+      if (!rest.text) {
+        throw Error('Browser action "wait" in text mode requires text.');
+      }
+      const data = { text: rest.text };
+      if (rest.timeout !== undefined) data.timeout = clampWaitTimeout(rest.timeout, 10_000);
+      if (rest.tabId !== undefined) data.tabId = rest.tabId;
+      return { actionName: "waitForText", data };
+    }
+    if (mode === "idle") {
+      const data = {};
+      if (rest.timeout !== undefined) data.timeout = clampWaitTimeout(rest.timeout, 10_000);
+      if (rest.tabId !== undefined) data.tabId = rest.tabId;
+      return { actionName: "waitForIdle", data };
+    }
     const data = {};
-    if (rest.timeout !== undefined) data.timeout = rest.timeout;
+    if (rest.timeout !== undefined) data.timeout = clampWaitTimeout(rest.timeout, 15_000);
     if (rest.tabId !== undefined) data.tabId = rest.tabId;
     return { actionName: "waitForLoad", data };
   }
