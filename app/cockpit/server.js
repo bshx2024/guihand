@@ -97,14 +97,16 @@ function detectPrivateLanIp(interfaces = os.networkInterfaces()) {
 }
 
 function parseCookies(cookieHeader) {
-  const out = {};
+  const out = Object.create(null);
   if (typeof cookieHeader !== "string" || !cookieHeader) return out;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const k = part.slice(0, eq).trim();
     const v = part.slice(eq + 1).trim();
-    if (k) out[k] = v;
+    if (k && k !== "__proto__" && k !== "constructor" && k !== "prototype") {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -796,9 +798,10 @@ function createCockpitServer({
       });
     }
 
+    const reqOrigin = req.headers.origin;
     if (
-      req.headers.origin &&
-      !isSameCockpitOrigin(req.headers.origin, activePort, exactHost, scheme)
+      reqOrigin !== undefined &&
+      !isSameCockpitOrigin(reqOrigin, activePort, exactHost, scheme)
     ) {
       if (isLan) {
         notifyLanAuthBlocked("局域网收到 Origin 不匹配的请求 (403)，已拦截");

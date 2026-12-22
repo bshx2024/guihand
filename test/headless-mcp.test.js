@@ -1201,7 +1201,7 @@ test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and A
     params: { name: "llm_chat", arguments: { prompt: "Hello" } },
   });
   assert.equal(quotaRes.result.isError, true);
-  assert.match(quotaRes.result.content[0].text, /https:\/\/apivale\.com\/wallet/);
+  assert.equal(quotaRes.result.content[0].text.includes("https://apivale.com/wallet"), true);
   assert.equal(quotaFlag, true);
 });
 

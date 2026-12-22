@@ -77,7 +77,7 @@ test("checkUrl enforces schemes, block/allow lists and confirm domains", () => {
   assert.equal(checkUrl(p, "file:///etc/passwd").allowed, false);
   assert.equal(checkUrl(p, "chrome://settings").allowed, false);
   assert.equal(checkUrl(p, "about:blank").allowed, true);
-  assert.match(checkUrl(p, "https://pay.example.com/c").confirm, /pay\.example\.com/);
+  assert.equal(checkUrl(p, "https://pay.example.com/c").confirm.includes("pay.example.com"), true);
 });
 
 test("checkApp and risk classifiers flag blocked apps and dangerous steps", () => {

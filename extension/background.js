@@ -870,7 +870,8 @@ async function handleBackgroundAction(action, data = {}) {
     } catch {
       safeUrl = String(url || '').split(/[?#]/)[0];
     }
-    console.log(`[GuiHand Background] 静默创建后台隔离标签页 #${newTab.id} (URL: ${safeUrl})`);
+    const logSafeUrl = String(safeUrl).replace(/[\r\n\p{Cc}]/gu, '');
+    console.log(`[GuiHand Background] 静默创建后台隔离标签页 #${Number(newTab.id)} (URL: ${logSafeUrl})`);
     return { success: true, tabId: newTab.id };
   }
 
@@ -883,7 +884,8 @@ async function handleBackgroundAction(action, data = {}) {
       await detachCDP(targetTabId).catch(() => {});
     }
     await chrome.tabs.remove(targetTabId).catch(() => {});
-    console.log(`[GuiHand Background] 已安全销毁标签页 #${targetTabId}`);
+    const numericTabId = Number(targetTabId);
+    console.log(`[GuiHand Background] 已安全销毁标签页 #${Number.isInteger(numericTabId) ? numericTabId : 'invalid'}`);
     return { success: true, tabId: targetTabId };
   }
 

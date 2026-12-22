@@ -135,8 +135,10 @@ function named(name) {
 }
 
 // Matched against a Mac bundle ID or a Windows program name.
+const terminalExes =
+  /^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole|code(?: - insiders)?)(?:\.exe)?$/i;
 const terminals =
-  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm/i;
+  /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|\brio\b|vscode|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm/i;
 const messengers =
   /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk/i;
 const mail = /apple\.mail|outlook|thunderbird|spark|airmail|olk(?:\.exe)?$/i;
@@ -150,7 +152,7 @@ const commands =
 // Return and Space press whatever is focused, so they need to know where.
 function submits(step, app) {
   if (!app) return "unknown";
-  if (terminals.test(app.id)) return "run";
+  if (terminalExes.test(app.id) || terminals.test(app.id)) return "run";
   if (messengers.test(app.id)) return "send";
   return step.effect === "none" ? null : "unknown";
 }
@@ -172,7 +174,7 @@ function key(step, app, platform) {
   if (chord === "primary+alt+v") return "move";
   // A pasted line break runs the command in front of it.
   if (
-    (!app || terminals.test(app.id)) &&
+    (!app || terminalExes.test(app.id) || terminals.test(app.id)) &&
     /^(?:primary|ctrl)\+(?:shift\+)?v$/.test(chord)
   )
     return app ? "run" : "unknown";
