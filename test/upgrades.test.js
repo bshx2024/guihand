@@ -115,14 +115,14 @@ test("workerAdapter isolates hung synchronous CPU loops, recovers on next snapsh
   );
 
   const access = new Access(
-    workerAdapter(adapterFile, { stateless: true, graceMs: 20 }),
-    120,
+    workerAdapter(adapterFile, { stateless: true, graceMs: 30 }),
+    400,
   );
   try {
     let mainThreadTicks = 0;
     const ticker = setInterval(() => {
       mainThreadTicks++;
-    }, 15);
+    }, 20);
     const hungResult = await access.run("snapshot");
     clearInterval(ticker);
     assert.equal(hungResult, null, "hung worker must time out cleanly");

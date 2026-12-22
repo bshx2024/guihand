@@ -1081,7 +1081,18 @@ function createCockpitServer({
         const sttMetrics = source === "voice" ? consumeSttMetrics(sess.sid, text) : null;
         if (body?.wait === true) {
           const resData = await orchestrator.submitUtterance(text, { source, sttMetrics });
-          return sendJson(res, 200, resData);
+          return sendJson(res, 200, {
+            ok: Boolean(resData?.ok),
+            ...(resData?.runId !== undefined ? { runId: resData.runId } : {}),
+            ...(resData?.stopped ? { stopped: true } : {}),
+            ...(resData?.instant ? { instant: true } : {}),
+            ...(resData?.cancelled ? { cancelled: true } : {}),
+            ...(resData?.interrupted ? { interrupted: true } : {}),
+            ...(Array.isArray(resData?.steps) ? { steps: resData.steps } : {}),
+            ...(!resData?.ok && !resData?.interrupted
+              ? { error: "Utterance execution failed." }
+              : {}),
+          });
         }
         orchestrator.submitUtterance(text, { source, sttMetrics }).catch(() => {});
         return sendJson(res, 202, { ok: true, accepted: true });

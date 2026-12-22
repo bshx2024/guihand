@@ -797,6 +797,14 @@ test("M2 full-duplex Realtime session relays PCM audio, executes MCP tools with 
   const mcp = createMcpServer({
     platform: "win32",
     delay: async () => {},
+    driver: {
+      active: () => 1n,
+      typing: () => false,
+      move: async () => {},
+      click: async () => {},
+      press: async () => {},
+      type: async () => {},
+    },
     windowsManager: {
       list: async () => ({
         windows: [
