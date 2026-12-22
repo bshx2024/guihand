@@ -303,6 +303,8 @@ function readJsonBody(req) {
 function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(payload));
 }
@@ -564,7 +566,13 @@ function createBridgeServer({
   httpServer.on("upgrade", (req, socket, head) => {
     const upgrade = String(req.headers.upgrade || "").toLowerCase();
     const key = req.headers["sec-websocket-key"];
-    if (upgrade !== "websocket" || !key || typeof key !== "string") {
+    if (
+      upgrade !== "websocket" ||
+      !key ||
+      typeof key !== "string" ||
+      key.length < 16 ||
+      key.length > 64
+    ) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
       socket.destroy();
       return;
@@ -574,6 +582,11 @@ function createBridgeServer({
       classifyOrigin(req.headers.origin) === "forbidden"
     ) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (clients.size + pendingWsCount >= MAX_WS_CLIENTS) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
       socket.destroy();
       return;
     }
@@ -595,12 +608,6 @@ function createBridgeServer({
     );
     if (unref && typeof socket.unref === "function") {
       socket.unref();
-    }
-
-    if (clients.size + pendingWsCount >= MAX_WS_CLIENTS) {
-      socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
-      socket.destroy();
-      return;
     }
     pendingWsCount++;
     let clientRef = null;

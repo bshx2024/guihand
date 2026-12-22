@@ -4,11 +4,20 @@
 const path = require("node:path");
 const { parentPort, workerData } = require("node:worker_threads");
 
+const BUILTIN_ADAPTERS = new Set(["mac", "windows", "linux"]);
 const spec = workerData?.adapter || "mac";
-const resolved =
-  spec === "mac" || spec === "windows" || spec === "linux"
-    ? path.join(__dirname, spec)
-    : spec;
+let resolved;
+if (BUILTIN_ADAPTERS.has(spec)) {
+  resolved = path.join(__dirname, spec);
+} else if (
+  typeof spec === "string" &&
+  path.isAbsolute(spec) &&
+  workerData?.allowCustom === true
+) {
+  resolved = spec;
+} else {
+  throw new Error(`Disallowed worker adapter specification: ${String(spec)}`);
+}
 const adapter = require(resolved);
 
 const pendingChecks = new Map();

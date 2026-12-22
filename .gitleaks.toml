@@ -3,7 +3,7 @@ title = "GuiHand Gitleaks Configuration"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Allow public Chrome MV3 extension ID-pinning RSA public key and synthetic unit-test placeholders"
 regexTarget = "match"
 regexes = [
@@ -15,3 +15,8 @@ regexes = [
   '''sk-apivale-(?:demo-1234567890|test-1234567890|live-987654321|secret-9999)''',
   '''test_bridge_token_x{32}''',
 ]
+
+[[allowlists]]
+description = "Allow synthetic gateway placeholder used in cockpit unit tests"
+paths = ['''^test/cockpit\.test\.js$''']
+regexes = ['''sk-test-1234567890''']

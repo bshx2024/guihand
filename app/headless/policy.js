@@ -47,11 +47,20 @@ const DANGEROUS_CHORDS = new Set([
 const DANGEROUS_APPS_RE =
   /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh|mshta|wscript|cscript|rundll32|regsvr32)$/i;
 
+const INVISIBLE_FORMAT_RE =
+  /[\p{Cf}\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu;
+
+function normalizeForRiskMatch(text) {
+  return String(text || "")
+    .normalize("NFKC")
+    .replace(INVISIBLE_FORMAT_RE, "");
+}
+
 function isSensitiveWindow(win) {
   if (!win || typeof win !== "object") return false;
   return (
-    PASSWORD_MANAGER_RE.test(String(win.process || "")) ||
-    SENSITIVE_FIELD_RE.test(String(win.title || ""))
+    PASSWORD_MANAGER_RE.test(normalizeForRiskMatch(win.process)) ||
+    SENSITIVE_FIELD_RE.test(normalizeForRiskMatch(win.title))
   );
 }
 
@@ -222,26 +231,45 @@ function needsDomainChecks(policy) {
   return b.allowDomains.length > 0 || b.blockDomains.length > 0 || b.confirmDomains.length > 0;
 }
 
+const MODIFIER_ORDER = { ctrl: 0, alt: 1, shift: 2, win: 3, cmd: 4 };
+
 function normalizeChord(text) {
-  return String(text || "")
+  const parts = normalizeForRiskMatch(text)
     .toLowerCase()
     .replace(/\s+/g, "")
-    .replace(/control/g, "ctrl")
-    .replace(/command/g, "cmd")
-    .replace(/windows|super/g, "win");
+    .split("+")
+    .filter(Boolean)
+    .map((p) => {
+      if (p === "control") return "ctrl";
+      if (p === "command") return "cmd";
+      if (p === "windows" || p === "super" || p === "meta") return "win";
+      if (p === "option") return "alt";
+      return p;
+    });
+  if (parts.length <= 1) return parts[0] || "";
+  const key = parts[parts.length - 1];
+  const mods = [...new Set(parts.slice(0, -1))].sort(
+    (a, b) => (MODIFIER_ORDER[a] ?? 99) - (MODIFIER_ORDER[b] ?? 99) || a.localeCompare(b),
+  );
+  return [...mods, key].join("+");
 }
+
+const CANONICAL_DANGEROUS_CHORDS = new Set(
+  [...DANGEROUS_CHORDS].map((chord) => normalizeChord(chord)),
+);
 
 // Risk reasons (strings) for a list of sanitized browser steps.
 function browserStepRisks(steps) {
   const reasons = [];
   for (const step of steps) {
     const sel = String(step.selector || "");
-    if (step.action === "type" && SENSITIVE_FIELD_RE.test(sel)) {
+    const selNorm = normalizeForRiskMatch(sel);
+    if (step.action === "type" && SENSITIVE_FIELD_RE.test(selNorm)) {
       reasons.push(`typing into a sensitive field (${sel.slice(0, 80)})`);
     }
     if (step.action === "click") {
       const label = `${sel} ${step.text || ""}`;
-      if (HIGH_RISK_WORDS_RE.test(label)) {
+      if (HIGH_RISK_WORDS_RE.test(normalizeForRiskMatch(label))) {
         reasons.push(`clicking a high-risk control (${label.trim().slice(0, 80)})`);
       }
     }
@@ -252,10 +280,10 @@ function browserStepRisks(steps) {
 function desktopStepRisks(steps) {
   const reasons = [];
   for (const step of steps) {
-    if (step.action === "press" && DANGEROUS_CHORDS.has(normalizeChord(step.text))) {
+    if (step.action === "press" && CANONICAL_DANGEROUS_CHORDS.has(normalizeChord(step.text))) {
       reasons.push(`pressing dangerous key chord "${step.text}"`);
     }
-    if (step.action === "open" && DANGEROUS_APPS_RE.test(String(step.text || "").trim())) {
+    if (step.action === "open" && isDangerousAppName(step.text)) {
       reasons.push(`opening a shell/system tool "${step.text}"`);
     }
   }
@@ -263,16 +291,36 @@ function desktopStepRisks(steps) {
 }
 
 function controlRisk(name) {
-  return HIGH_RISK_WORDS_RE.test(String(name || ""))
+  return HIGH_RISK_WORDS_RE.test(normalizeForRiskMatch(name))
     ? `activating high-risk control "${String(name).slice(0, 80)}"`
     : null;
 }
 
+function extractExecutableToken(raw) {
+  const s = normalizeForRiskMatch(raw).trim();
+  if (!s) return "";
+  if (s.startsWith('"')) {
+    const end = s.indexOf('"', 1);
+    return end > 1 ? s.slice(1, end) : s.slice(1);
+  }
+  if (s.startsWith("'")) {
+    const end = s.indexOf("'", 1);
+    return end > 1 ? s.slice(1, end) : s.slice(1);
+  }
+  return s.split(/\s+/)[0] || "";
+}
+
 function isDangerousAppName(name) {
-  const s = String(name || "").trim();
+  const s = normalizeForRiskMatch(name).trim();
   if (!s) return false;
-  const stem = s.replace(/\.exe$/i, "");
-  return DANGEROUS_APPS_RE.test(s) || DANGEROUS_APPS_RE.test(stem);
+  const token = extractExecutableToken(s);
+  const base = token.split(/[\\/]/).pop() || token;
+  const stem = base.replace(/\.exe$/i, "");
+  return (
+    DANGEROUS_APPS_RE.test(s) ||
+    DANGEROUS_APPS_RE.test(base) ||
+    DANGEROUS_APPS_RE.test(stem)
+  );
 }
 
 function appLaunchRisk(query) {
@@ -382,5 +430,6 @@ module.exports = {
   PASSWORD_MANAGER_RE,
   DANGEROUS_APPS_RE,
   HIGH_RISK_WORDS_RE,
+  INVISIBLE_FORMAT_RE,
   isSensitiveWindow,
 };

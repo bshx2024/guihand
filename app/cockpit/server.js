@@ -612,7 +612,7 @@ function createCockpitServer({
       const tlsMat = loadOrCreateLanTlsCert({ ip: chosenIp, stateDir });
       lanTlsFingerprint = tlsMat.fingerprint;
       srv = https.createServer(
-        { key: tlsMat.key, cert: tlsMat.cert },
+        { key: tlsMat.key, cert: tlsMat.cert, minVersion: "TLSv1.2" },
         (req, res) => handleHttpRequest(req, res, { isLan: true }),
       );
     } else {
@@ -847,6 +847,7 @@ function createCockpitServer({
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache, no-transform",
+        "X-Content-Type-Options": "nosniff",
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
       });

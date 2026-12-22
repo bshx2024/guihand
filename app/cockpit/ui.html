@@ -1542,12 +1542,26 @@
         apiPost('/api/confirm', { confirmId: id, approved: false }).catch(() => {});
       }
     });
+    function setQrSvg(container, svgMarkup) {
+      if (!svgMarkup) {
+        container.replaceChildren();
+        return;
+      }
+      const doc = new DOMParser().parseFromString(String(svgMarkup), 'image/svg+xml');
+      const root = doc.documentElement;
+      if (!root || root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+        container.replaceChildren();
+        return;
+      }
+      container.replaceChildren(document.importNode(root, true));
+    }
+
     async function openPhonePairingModal() {
       $('qr-modal').classList.add('visible');
       $('qr-status').textContent = '⏳ 正在开启私网端口并生成 90 秒一次性二维码…';
       try {
         const offer = await apiPost('/api/lan/pair', {});
-        $('qr-svg-wrap').innerHTML = offer.qrSvg || '';
+        setQrSvg($('qr-svg-wrap'), offer.qrSvg || '');
         $('qr-url').textContent = offer.pairUrl || '';
         if (offer.tlsFingerprint) {
           $('qr-sec-note').textContent =
@@ -1571,7 +1585,7 @@
         renderRemain();
         qrExpireTimer = setInterval(renderRemain, 1000);
       } catch (err) {
-        $('qr-svg-wrap').innerHTML = '';
+        $('qr-svg-wrap').replaceChildren();
         $('qr-url').textContent = '';
         $('qr-status').textContent = '❌ ' + err.message;
       }
@@ -1623,7 +1637,7 @@
       if (qrExpireTimer) clearInterval(qrExpireTimer);
       try {
         await apiPost('/api/lan/revoke', {});
-        $('qr-svg-wrap').innerHTML = '';
+        $('qr-svg-wrap').replaceChildren();
         $('qr-url').textContent = '';
         $('qr-status').textContent = '✅ 已断开手机会话并关闭局域网监听端口';
         appendFeed('step', '🔒 已断开手机遥控并关闭局域网端口');

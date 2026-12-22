@@ -8,13 +8,17 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify-and-build:
     name: Verify & Build Release Artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: read # Checkout release tag source code
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -28,7 +32,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-          cache: npm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: npm ci
@@ -90,13 +94,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
-      id-token: write
+      contents: read # Access workflow metadata / repository context
+      id-token: write # npm Trusted Publishing (OIDC) provenance
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Download verified release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -110,6 +115,7 @@ jobs:
       - name: Stage verified tarball to npm (requires 2FA approval to go live)
         env:
           RELEASE_VERSION: ${{ needs.verify-and-build.outputs.version }}
+          # Temporary fallback; remove once npmjs.com Trusted Publishing (OIDC) is verified end-to-end.
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -n "$NPM_TOKEN" ]; then
@@ -131,9 +137,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: write # Create/upload GitHub Release assets
+      id-token: write # SLSA build provenance OIDC token
+      attestations: write # Upload SLSA attestation to GitHub
     steps:
       - name: Download verified release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

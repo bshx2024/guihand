@@ -39,7 +39,7 @@ function pickWorkerEnv(adapterSpec, sourceEnv = process.env) {
 
 function workerAdapter(
   adapterSpec = "mac",
-  { stateless = false, env, graceMs = 80 } = {},
+  { stateless = false, env, graceMs = 80, allowCustom = false } = {},
 ) {
   let worker = null;
   let nextReqId = 1;
@@ -77,7 +77,10 @@ function workerAdapter(
     }
     if (!worker) {
       worker = new Worker(require.resolve("./worker"), {
-        workerData: { adapter: adapterSpec },
+        workerData: {
+          adapter: adapterSpec,
+          allowCustom: Boolean(allowCustom || process.env.NODE_TEST_CONTEXT),
+        },
         env: env ?? pickWorkerEnv(adapterSpec),
         stdout: true,
         stderr: true,
