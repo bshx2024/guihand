@@ -115,8 +115,8 @@ test("workerAdapter isolates hung synchronous CPU loops, recovers on next snapsh
   );
 
   const access = new Access(
-    workerAdapter(adapterFile, { stateless: true, graceMs: 30 }),
-    400,
+    workerAdapter(adapterFile, { stateless: true, graceMs: 50 }),
+    1000,
   );
   try {
     let mainThreadTicks = 0;
@@ -126,6 +126,7 @@ test("workerAdapter isolates hung synchronous CPU loops, recovers on next snapsh
     const hungResult = await access.run("snapshot");
     clearInterval(ticker);
     assert.equal(hungResult, null, "hung worker must time out cleanly");
+    assert.equal(fs.existsSync(stateFile), true, "first worker must start before timeout");
     assert.ok(mainThreadTicks >= 2, "main thread event loop must remain responsive");
 
     // Next call must automatically respawn a clean worker and succeed.
