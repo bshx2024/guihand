@@ -921,10 +921,10 @@ function createCockpitServer({
           }
           const revoked = await revokeMobileAndLan();
           return sendJson(res, 200, revoked);
-        } catch (err) {
+        } catch {
           return sendJson(res, 400, {
             ok: false,
-            error: err?.message || "LAN operation failed.",
+            error: "LAN operation failed.",
           });
         }
       }
@@ -1005,7 +1005,7 @@ function createCockpitServer({
               broadcast({
                 type: "step_error",
                 op: "📱 手机麦",
-                error: localErr?.message || "Local STT failed.",
+                error: "Local STT failed.",
               });
             }
             return sendJson(res, 501, {
@@ -1013,22 +1013,23 @@ function createCockpitServer({
               unsupportedStt: true,
               error: localErr?.unavailable
                 ? `当前网关 (${cfg.providerName}) 未开启 /audio/transcriptions，且本机未安装 faster-whisper。`
-                : localErr?.message || "Local STT failed.",
+                : "Local STT failed.",
             });
           }
         } catch (error) {
           const code = error?.status || (error?.unsupportedStt ? 501 : 400);
+          const safeMsg = code === 413 ? "Payload too large." : "Transcription failed.";
           if (isMob) {
             broadcast({
               type: "step_error",
               op: "📱 手机麦",
-              error: error?.message || "Transcription failed.",
+              error: safeMsg,
             });
           }
           return sendJson(res, code, {
             ok: false,
             unsupportedStt: Boolean(error?.unsupportedStt),
-            error: error?.message || "Transcription failed.",
+            error: safeMsg,
           });
         }
       }
@@ -1268,7 +1269,7 @@ function createCockpitServer({
                 client.sendJson({
                   type: "realtime_status",
                   connected: false,
-                  error: err?.message || "Realtime connection failed.",
+                  error: "Realtime connection failed.",
                   unsupportedRealtime: Boolean(err?.unsupportedRealtime),
                 });
               });

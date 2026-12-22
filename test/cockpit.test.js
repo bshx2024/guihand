@@ -48,6 +48,7 @@ function httpReq(
     headers = {},
     body,
     tls = false,
+    ca,
   } = {},
 ) {
   return new Promise((resolve, reject) => {
@@ -66,7 +67,7 @@ function httpReq(
         port,
         method,
         path: reqPath,
-        ...(tls ? { rejectUnauthorized: false } : {}),
+        ...(tls && ca ? { ca } : {}),
         headers: {
           ...(payload ? { "Content-Length": payload.length } : {}),
           ...headers,
@@ -1099,11 +1100,15 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     assert.equal(pairRes.json.ttlSeconds, 90);
     const lanPort = pairRes.json.lanPort;
     assert.ok(lanPort > 0 && lanPort !== started.port);
+    const lanCert = JSON.parse(
+      fs.readFileSync(path.join(tmpStateDir, "cockpit-lan-tls.json"), "utf8"),
+    ).cert;
 
     // Phone #1 scans HTTPS QR URL (/m/<ticket>)
     const mUrl = new URL(pairRes.json.pairUrl);
     const mLogin = await httpReq(lanPort, {
       tls: true,
+      ca: lanCert,
       path: mUrl.pathname,
       headers: { Host: `127.0.0.1:${lanPort}` },
     });
@@ -1116,6 +1121,7 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     // Phone #2 (attacker on same Wi-Fi) tries to replay or scan while Phone #1 is paired -> 403!
     const intruder = await httpReq(lanPort, {
       tls: true,
+      ca: lanCert,
       path: mUrl.pathname,
       headers: { Host: `127.0.0.1:${lanPort}` },
     });
@@ -1124,6 +1130,7 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     // Phone #1 fetches /api/session -> role === "mobile", zero raw API key
     const mSess = await httpReq(lanPort, {
       tls: true,
+      ca: lanCert,
       path: "/api/session",
       headers: { Host: `127.0.0.1:${lanPort}`, Cookie: mCookie },
     });
@@ -1134,6 +1141,7 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     // Mobile session is strictly forbidden from calling /api/lan/pair or /api/lan/revoke!
     const mEscalation = await httpReq(lanPort, {
       tls: true,
+      ca: lanCert,
       method: "POST",
       path: "/api/lan/pair",
       headers: {
@@ -1150,6 +1158,7 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     // Phone #1 sends dictated command via HTTPS!
     const mUtt = await httpReq(lanPort, {
       tls: true,
+      ca: lanCert,
       method: "POST",
       path: "/api/utterance",
       headers: {
@@ -1186,6 +1195,7 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     await assert.rejects(
       httpReq(lanPort, {
         tls: true,
+        ca: lanCert,
         path: "/api/session",
         headers: { Host: `127.0.0.1:${lanPort}`, Cookie: mCookie },
       }),
