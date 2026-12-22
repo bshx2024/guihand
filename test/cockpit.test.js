@@ -796,6 +796,20 @@ test("M2 full-duplex Realtime session relays PCM audio, executes MCP tools with 
   const mcp = createMcpServer({
     platform: "win32",
     delay: async () => {},
+    windowsManager: {
+      list: async () => ({
+        windows: [
+          {
+            process: "notepad",
+            title: "Draft - Notepad",
+            isActive: true,
+            monitor: { x: 0, y: 0, width: 1000, height: 1000 },
+          },
+        ],
+      }),
+      focus: async () => ({ ok: true, found: true, title: "Draft - Notepad" }),
+      launch: async () => ({ ok: true }),
+    },
     screen: {
       bounds: async () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
       cursor: async () => ({ x: 500, y: 500 }),
@@ -898,7 +912,7 @@ test("M2 full-duplex Realtime session relays PCM audio, executes MCP tools with 
       }),
     });
     // Wait for aim overlay + MCP Elicitation confirmation request
-    for (let i = 0; i < 50 && !events.some((e) => e.type === "confirmation_required"); i++) {
+    for (let i = 0; i < 150 && !events.some((e) => e.type === "confirmation_required"); i++) {
       await new Promise((r) => setTimeout(r, 10));
     }
     const confirmEv = events.find((e) => e.type === "confirmation_required");
