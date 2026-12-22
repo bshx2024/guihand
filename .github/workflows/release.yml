@@ -115,13 +115,7 @@ jobs:
       - name: Stage verified tarball to npm (requires 2FA approval to go live)
         env:
           RELEASE_VERSION: ${{ needs.verify-and-build.outputs.version }}
-          # Temporary fallback; remove once npmjs.com Trusted Publishing (OIDC) is verified end-to-end.
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -n "$NPM_TOKEN" ]; then
-            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
-            chmod 600 "$HOME/.npmrc"
-          fi
           # Uses npm Trusted Publishing (OIDC via id-token: write) with staged publishing:
           # approve the staged release with 2FA on npmjs.com or via `npm stage approve <id>`.
           case "$RELEASE_VERSION" in
@@ -129,7 +123,6 @@ jobs:
             *)   DIST_TAG="latest" ;;
           esac
           npm stage publish "./dist/guihand-${RELEASE_VERSION}.tgz" --provenance --access public --tag "$DIST_TAG"
-          rm -f "$HOME/.npmrc"
 
   github-release:
     name: Create GitHub Release
