@@ -97,16 +97,14 @@ function detectPrivateLanIp(interfaces = os.networkInterfaces()) {
 }
 
 function parseCookies(cookieHeader) {
-  const out = Object.create(null);
+  const out = new Map();
   if (typeof cookieHeader !== "string" || !cookieHeader) return out;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
     const k = part.slice(0, eq).trim();
     const v = part.slice(eq + 1).trim();
-    if (k && k !== "__proto__" && k !== "constructor" && k !== "prototype") {
-      out[k] = v;
-    }
+    if (k) out.set(k, v);
   }
   return out;
 }
@@ -538,7 +536,7 @@ function createCockpitServer({
   function getValidSession(req, expectedRole = null) {
     pruneSessions();
     const cookies = parseCookies(req.headers.cookie);
-    const sid = cookies[SESSION_COOKIE];
+    const sid = cookies.get(SESSION_COOKIE);
     if (!sid || !sessions.has(sid)) return null;
     const data = sessions.get(sid);
     if (expectedRole && data.role !== expectedRole) return null;
@@ -800,7 +798,7 @@ function createCockpitServer({
 
     const reqOrigin = req.headers.origin;
     if (
-      reqOrigin !== undefined &&
+      (req.method !== "GET" || reqOrigin !== undefined) &&
       !isSameCockpitOrigin(reqOrigin, activePort, exactHost, scheme)
     ) {
       if (isLan) {

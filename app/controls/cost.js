@@ -141,8 +141,12 @@ const terminals =
   /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|\brio\b|vscode|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm/i;
 const messengers =
   /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk/i;
-const mail = /apple\.mail|outlook|thunderbird|spark|airmail|olk(?:\.exe)?$/i;
-const files = /apple\.finder|^explorer(?:\.exe)?$/i;
+const mailExes = /^olk(?:\.exe)?$/i;
+const mail = /apple\.mail|outlook|thunderbird|spark|airmail/i;
+const fileExes = /^explorer(?:\.exe)?$/i;
+const files = /apple\.finder/i;
+const isMailApp = (id) => Boolean(id) && (mailExes.test(id) || mail.test(id));
+const isFileApp = (id) => Boolean(id) && (fileExes.test(id) || files.test(id));
 
 const editing =
   /^(?:shift\+)?(?:tab|escape|left|right|up|down|home|end|pageup|pagedown|backspace|[a-z0-9,./=[\]-])$/i;
@@ -165,12 +169,12 @@ function key(step, app, platform) {
     if (chord === "backspace") return null;
     if (
       chord === "delete" &&
-      (platform === "darwin" || (app && !files.test(app.id)))
+      (platform === "darwin" || (app && !isFileApp(app.id)))
     )
       return null;
     return "delete";
   }
-  if (mail.test(app?.id) && chord === "primary+shift+d") return "send";
+  if (isMailApp(app?.id) && chord === "primary+shift+d") return "send";
   if (chord === "primary+alt+v") return "move";
   // A pasted line break runs the command in front of it.
   if (
