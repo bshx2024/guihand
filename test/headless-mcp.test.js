@@ -1202,7 +1202,10 @@ test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and A
   });
   assert.equal(quotaRes.result.isError, true);
   assert.equal(
-    (quotaRes.result.content[0].text.match(/https:\/\/[^\s）)]+/g) || []).includes("https://apivale.com/wallet"),
+    (quotaRes.result.content[0].text.match(/https:\/\/[^\s）)]+/g) || []).some((u) => {
+      const parsed = new URL(u);
+      return parsed.origin === "https://apivale.com" && parsed.pathname === "/wallet";
+    }),
     true,
   );
   assert.equal(quotaFlag, true);
