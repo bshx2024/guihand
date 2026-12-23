@@ -1,21 +1,26 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="utf-8">
   <title>GuiHand Bridge</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
+
 <body>
   <div class="app-container">
     <!-- Header -->
     <header class="app-header">
       <div class="logo-area">
-        <span class="logo-icon">🖐️</span>
+        <img class="logo-icon" src="icons/icon.svg" alt="" width="26" height="26">
         <span class="logo-text">Gui<span class="highlight">Hand</span></span>
       </div>
       <div style="display: flex; align-items: center; gap: 6px;">
-        <button id="btn-lang-toggle" type="button" title="Switch language (EN / 中文)" style="background: hsla(217, 32%, 20%, 0.7); border: 1px solid hsla(217, 32%, 30%, 0.7); color: var(--text-main); font-size: 0.68rem; padding: 3px 7px; border-radius: 999px; cursor: pointer; line-height: 1.2;">中文</button>
-        <div id="connection-badge" class="badge badge-disconnected" data-i18n-title="badgeTitle" title="Click to re-check and reconnect local bridge (127.0.0.1:3010)" style="padding: 4px 10px; cursor: pointer;">
+        <button id="btn-lang-toggle" type="button" title="Switch language (EN / 中文)"
+          style="background: hsla(217, 32%, 20%, 0.7); border: 1px solid hsla(217, 32%, 30%, 0.7); color: var(--text-main); font-size: 0.68rem; padding: 3px 7px; border-radius: 999px; cursor: pointer; line-height: 1.2;">中文</button>
+        <div id="connection-badge" class="badge badge-disconnected" data-i18n-title="badgeTitle"
+          title="Click to re-check and reconnect local bridge (127.0.0.1:3010)"
+          style="padding: 4px 10px; cursor: pointer;">
           <span class="dot"></span>
           <span class="badge-text" data-i18n="checking">Checking</span>
         </div>
@@ -27,32 +32,40 @@
       <section class="card" style="padding: 14px;">
         <div class="card-header" style="margin-bottom: 10px;">
           <h2 style="font-size: 0.88rem;" data-i18n="cardBridgeTitle">🔗 Local Bridge Status &amp; Pairing</h2>
-          <span class="subtitle" data-i18n="cardBridgeSubtitle">Only local clients with the pairing token can control Chrome</span>
+          <span class="subtitle" data-i18n="cardBridgeSubtitle">Only local clients with the pairing token can control
+            Chrome</span>
         </div>
 
         <div style="font-size: 0.76rem; color: var(--text-muted); margin-bottom: 10px;">
-          <span data-i18n="statusLabel">Status: </span><span id="bridge-status-detail" style="color: var(--text-main);" data-i18n="checkingDetail">Checking...</span>
+          <span data-i18n="statusLabel">Status: </span><span id="bridge-status-detail" style="color: var(--text-main);"
+            data-i18n="checkingDetail">Checking...</span>
         </div>
 
         <div style="display: flex; gap: 6px;">
-          <input
-            type="password"
-            id="bridge-token-input"
-            autocomplete="off"
-            placeholder="Paste token from npx guihand --pair-token"
-            data-i18n-title="tokenInputTitle"
+          <input type="password" id="bridge-token-input" autocomplete="off"
+            placeholder="Paste token from npx guihand --pair-token" data-i18n-title="tokenInputTitle"
             title="Local bridge pairing token"
-            style="flex: 1; min-width: 0; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.75rem; padding: 6px 9px; border-radius: 6px;"
-          >
-          <button id="btn-save-bridge-token" class="btn btn-primary btn-sm" style="flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" data-i18n="pairBtn" data-i18n-title="pairBtnTitle" title="Save pairing token and reconnect">🔑 Pair</button>
+            style="flex: 1; min-width: 0; box-sizing: border-box; background: hsla(220, 30%, 5%, 0.8); border: 1px solid hsla(217, 32%, 22%, 0.8); color: var(--text-main); font-size: 0.75rem; padding: 6px 9px; border-radius: 6px;">
+          <button id="btn-save-bridge-token" class="btn btn-primary btn-sm"
+            style="flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" data-i18n="pairBtn"
+            data-i18n-title="pairBtnTitle" title="Save pairing token and reconnect">🔑 Pair</button>
         </div>
 
         <div id="pairing-feedback" style="display: none; margin-top: 8px; font-size: 0.73rem; line-height: 1.4;"></div>
 
-        <div id="web-access-row" style="margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-muted);">
-          <span style="flex: 1;"><span data-i18n="webAccessLabel">Web access: </span><span id="web-access-status" data-i18n="checkingDetail">Checking...</span></span>
-          <button id="btn-web-access" class="btn btn-primary btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;" data-i18n="grantBtn" data-i18n-title="grantBtnTitle" title="Allow GuiHand to read and interact with http/https pages (revocable anytime)">Grant web access</button>
-          <button id="btn-web-revoke" class="btn btn-sm" style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.72rem; padding: 5px 10px;" data-i18n="revokeBtn" data-i18n-title="revokeBtnTitle" title="After revoking, agents cannot read or operate web pages">Revoke</button>
+        <div id="web-access-row"
+          style="margin-top: 10px; display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: var(--text-muted);">
+          <span style="flex: 1;"><span data-i18n="webAccessLabel">Web access: </span><span id="web-access-status"
+              data-i18n="checkingDetail">Checking...</span></span>
+          <button id="btn-web-access" class="btn btn-primary btn-sm"
+            style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.74rem; padding: 6px 12px;"
+            data-i18n="grantBtn" data-i18n-title="grantBtnTitle"
+            title="Allow GuiHand to read and interact with http/https pages (revocable anytime)">Grant web
+            access</button>
+          <button id="btn-web-revoke" class="btn btn-sm"
+            style="display: none; flex: 0 0 auto; white-space: nowrap; font-size: 0.72rem; padding: 5px 10px;"
+            data-i18n="revokeBtn" data-i18n-title="revokeBtnTitle"
+            title="After revoking, agents cannot read or operate web pages">Revoke</button>
         </div>
       </section>
 
@@ -63,85 +76,126 @@
           <span class="subtitle" data-i18n="guideSubtitle">Click "Copy" on any command to use it</span>
         </div>
 
-        <div style="display: flex; flex-direction: column; gap: 12px; font-size: 0.74rem; line-height: 1.55; color: var(--text-normal);">
+        <div
+          style="display: flex; flex-direction: column; gap: 12px; font-size: 0.74rem; line-height: 1.55; color: var(--text-normal);">
           <!-- Recommended: native host -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="nativeHeading">⭐ Recommended: Native Messaging host (no token, one-time)</div>
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;" data-i18n="nativeSub">From the cloned repo root (or run guihand --install-native-host if installed globally):</div>
-            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --install-native-host</code>
-              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --install-native-host" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="nativeHeading">⭐
+              Recommended: Native Messaging host (no token, one-time)</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;" data-i18n="nativeSub">From the
+              cloned repo root (or run guihand --install-native-host if installed globally):</div>
+            <div
+              style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code
+                style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --install-native-host</code>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --install-native-host"
+                data-i18n="copyBtn"
+                style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
             <div style="color: var(--text-normal); margin-top: 4px;" data-i18n="nativeNote">
-              Then click ↻ Reload on GuiHand in chrome://extensions. Once the badge shows Connected (Native), you can skip Steps 1–2 below.
+              Then click ↻ Reload on GuiHand in chrome://extensions. Once the badge shows Connected (Native), you can
+              skip Steps 1–2 below.
             </div>
           </div>
 
           <!-- Step 1 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="step1Heading">Step 1 (Fallback): Get your local pairing token</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 5px;" data-i18n="step1Heading">Step 1
+              (Fallback): Get your local pairing token</div>
 
             <div style="font-size: 0.7rem; color: var(--text-muted); margin: 4px 0 2px;">Windows PowerShell:</div>
-            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx.cmd -y guihand --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="npx.cmd -y guihand --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+            <div
+              style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code
+                style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx.cmd -y guihand --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="npx.cmd -y guihand --pair-token" data-i18n="copyBtn"
+                style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
 
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">macOS / Linux / Windows CMD:</div>
-            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="npx -y guihand --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;">macOS / Linux / Windows CMD:
+            </div>
+            <div
+              style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code
+                style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="npx -y guihand --pair-token" data-i18n="copyBtn"
+                style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
 
-            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;" data-i18n="step1LocalLabel">From the cloned repo root:</div>
-            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --pair-token</code>
-              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --pair-token" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin: 6px 0 2px;" data-i18n="step1LocalLabel">
+              From the cloned repo root:</div>
+            <div
+              style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code
+                style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">node bin/guihand.js --pair-token</code>
+              <button type="button" class="btn-copy" data-copy="node bin/guihand.js --pair-token" data-i18n="copyBtn"
+                style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
           </div>
 
           <!-- Step 2 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 3px;" data-i18n="step2Heading">Step 2 (Fallback): Paste token to pair (one-time)</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 3px;" data-i18n="step2Heading">Step 2
+              (Fallback): Paste token to pair (one-time)</div>
             <div style="color: var(--text-normal);" data-i18n="step2Note">
-              Copy the printed token line, paste it into the input box above, and click 🔑 Pair. A green "Paired (Standby)" or "Connected" badge means you are ready.
+              Copy the printed token line, paste it into the input box above, and click 🔑 Pair. A green "Paired
+              (Standby)" or "Connected" badge means you are ready.
             </div>
           </div>
 
           <!-- Step 3 -->
           <div>
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;" data-i18n="step3Heading">Step 3: Try a prompt in your AI client</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;" data-i18n="step3Heading">Step 3:
+              Try a prompt in your AI client</div>
             <div style="color: var(--text-muted); font-size: 0.71rem; margin-bottom: 5px;" data-i18n="step3Sub">
               In Orca / Claude Code / Cursor / Codex connected to GuiHand MCP (no LLM API key needed here):
             </div>
 
             <div style="display: flex; flex-direction: column; gap: 5px;">
-              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt1">List my open Chrome tabs</span>
-                <button type="button" class="btn-copy" data-copy="List my open Chrome tabs" data-i18n-copy="samplePrompt1" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+              <div
+                style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);"
+                  data-i18n="samplePrompt1">List my open Chrome tabs</span>
+                <button type="button" class="btn-copy" data-copy="List my open Chrome tabs"
+                  data-i18n-copy="samplePrompt1" data-i18n="copyBtn"
+                  style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
 
-              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt2">Read the active Chrome tab content and summarize it</span>
-                <button type="button" class="btn-copy" data-copy="Read the active Chrome tab content and summarize it" data-i18n-copy="samplePrompt2" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+              <div
+                style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);"
+                  data-i18n="samplePrompt2">Read the active Chrome tab content and summarize it</span>
+                <button type="button" class="btn-copy" data-copy="Read the active Chrome tab content and summarize it"
+                  data-i18n-copy="samplePrompt2" data-i18n="copyBtn"
+                  style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
 
-              <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);" data-i18n="samplePrompt3">Open https://example.com in a background tab and extract page elements</span>
-                <button type="button" class="btn-copy" data-copy="Open https://example.com in a background tab and extract page elements" data-i18n-copy="samplePrompt3" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+              <div
+                style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+                <span style="flex: 1; min-width: 0; font-size: 0.72rem; color: var(--text-main);"
+                  data-i18n="samplePrompt3">Open https://example.com in a background tab and extract page
+                  elements</span>
+                <button type="button" class="btn-copy"
+                  data-copy="Open https://example.com in a background tab and extract page elements"
+                  data-i18n-copy="samplePrompt3" data-i18n="copyBtn"
+                  style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
               </div>
             </div>
           </div>
 
           <!-- Voice Cockpit Quick Launch -->
           <div style="padding-top: 8px; border-top: 1px solid hsla(217, 32%, 22%, 0.65);">
-            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;" data-i18n="cockpitHeading">🎙️ Voice &amp; Visual Cockpit (Optional)</div>
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;" data-i18n="cockpitHeading">🎙️
+              Voice &amp; Visual Cockpit (Optional)</div>
             <div style="color: var(--text-muted); font-size: 0.71rem; margin-bottom: 5px;" data-i18n="cockpitSub">
               Pop out the hands-free voice mini window with instant barge-in &amp; live screen/DOM aim highlight:
             </div>
-            <div style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
-              <code style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --cockpit</code>
-              <button type="button" class="btn-copy" data-copy="npx -y guihand --cockpit" data-i18n="copyBtn" style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
+            <div
+              style="display: flex; align-items: center; gap: 6px; background: hsla(220, 30%, 5%, 0.85); border: 1px solid hsla(217, 32%, 20%, 0.8); border-radius: 6px; padding: 5px 8px;">
+              <code
+                style="flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--text-code); font-size: 0.72rem;">npx -y guihand --cockpit</code>
+              <button type="button" class="btn-copy" data-copy="npx -y guihand --cockpit" data-i18n="copyBtn"
+                style="flex: 0 0 auto; background: hsla(217, 32%, 20%, 0.7); border: none; color: var(--text-main); font-size: 0.68rem; padding: 2px 7px; border-radius: 4px; cursor: pointer;">Copy</button>
             </div>
           </div>
         </div>
@@ -158,4 +212,5 @@
 
   <script src="sidepanel.js"></script>
 </body>
+
 </html>

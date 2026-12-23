@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="GuiHand">
+  <defs>
+    <linearGradient id="gh-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19233d"/>
+      <stop offset="100%" stop-color="#090d1a"/>
+    </linearGradient>
+    <radialGradient id="gh-glow" cx="64" cy="68" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.22"/>
+      <stop offset="65%" stop-color="#f59e0b" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gh-hand" x1="40" y1="16" x2="92" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="32%" stop-color="#facc15"/>
+      <stop offset="68%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#ea8c00"/>
+    </linearGradient>
+    <linearGradient id="gh-border" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.52"/>
+      <stop offset="50%" stop-color="#475569" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.38"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded square badge -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#gh-bg)"/>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#gh-glow)"/>
+  <rect x="3" y="3" width="122" height="122" rx="27" fill="none" stroke="url(#gh-border)" stroke-width="2"/>
+
+  <!-- Seamless unified warm-amber raised hand -->
+  <g fill="url(#gh-hand)">
+    <!-- Index finger -->
+    <rect x="42.5" y="24" width="11.5" height="44" rx="5.75"/>
+    <!-- Middle finger -->
+    <rect x="58.5" y="17" width="11.5" height="48" rx="5.75"/>
+    <!-- Ring finger -->
+    <rect x="74.5" y="22.5" width="11.5" height="45" rx="5.75"/>
+    <!-- Pinky finger -->
+    <rect x="90.5" y="34" width="10.5" height="39" rx="5.25"/>
+    <!-- Thumb (angled cleanly from lower-left palm) -->
+    <path d="M 30.8 54.5 A 6.6 6.6 0 0 0 21.8 63.8 L 43 93.2 A 9 9 0 0 0 56 81.8 Z"/>
+    <!-- Organic sculpted palm & heel -->
+    <path d="
+      M 42.5 55.5
+      Q 42.5 52.5 48.5 52.5
+      L 93.5 52.5
+      Q 101 52.5 101 60.5
+      L 101 76.5
+      C 101 97.5 87.8 110 69.8 110
+      C 53.5 110 42.5 99 42.5 82
+      Z
+    "/>
+  </g>
+
+  <!-- Subtle dark crease lines separating thumb & palm depth -->
+  <path d="M 46.2 76.5 C 49.4 81.5 50.2 87 48.4 92" fill="none" stroke="#92400e" stroke-opacity="0.22" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M 55.5 76.5 C 63 72.5 74 71.5 85 73.5" fill="none" stroke="#92400e" stroke-opacity="0.1" stroke-width="2" stroke-linecap="round"/>
+</svg>

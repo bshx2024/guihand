@@ -5,6 +5,7 @@
   "id": "guihand",
   "name": "GuiHand",
   "version": "0.2.0",
+  "icon": "extension/icons/icon128.png",
   "license": "MIT",
   "description": "Native GUI hands across Desktop & Chrome for coding agents, with one-click Apivale (https://apivale.com) & custom LLM gateway.",
   "engines": {
