@@ -36,16 +36,30 @@ function encodeFrame(message) {
 }
 
 function createFrameDecoder(onMessage, { maxBytes = MAX_FRAME_BYTES, getMaxBytes } = {}) {
-  let buffer = Buffer.alloc(0);
+  let chunks = [];
+  let totalBytes = 0;
+  function flatten() {
+    if (chunks.length === 0) return Buffer.alloc(0);
+    if (chunks.length === 1) return chunks[0];
+    const merged = Buffer.concat(chunks, totalBytes);
+    chunks = [merged];
+    return merged;
+  }
   return function push(chunk) {
-    buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
-    while (buffer.length >= 4) {
+    if (!chunk || !chunk.length) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    chunks.push(buf);
+    totalBytes += buf.length;
+    while (totalBytes >= 4) {
       const limit = typeof getMaxBytes === "function" ? getMaxBytes() : maxBytes;
+      let buffer = flatten();
       const len = buffer.readUInt32LE(0);
       if (len > limit) throw Error(`Frame too large (${len} bytes).`);
-      if (buffer.length < 4 + len) break;
+      if (totalBytes < 4 + len) break;
       const body = buffer.subarray(4, 4 + len);
-      buffer = buffer.subarray(4 + len);
+      const rest = buffer.subarray(4 + len);
+      chunks = rest.length ? [rest] : [];
+      totalBytes = rest.length;
       let parsed;
       try {
         parsed = JSON.parse(body.toString("utf8"));
@@ -81,15 +95,32 @@ function loadOrCreateIpcId(stateDir) {
   return generated;
 }
 
+function validateIpcPath(rawPath) {
+  const p = String(rawPath || "").trim();
+  if (!p) return "";
+  if (process.platform === "win32") {
+    // Reject remote UNC named pipes (\\server\pipe\...) to prevent SMB coercion/leakage.
+    if (/^\\\\(?!\.\\pipe\\)/i.test(p)) {
+      throw Error(`Refused non-local Windows IPC pipe path: ${p}`);
+    }
+  }
+  return p;
+}
+
 function defaultIpcPath(stateDir) {
-  if (process.env.GUIHAND_IPC_PATH) return process.env.GUIHAND_IPC_PATH;
+  if (process.env.GUIHAND_IPC_PATH) return validateIpcPath(process.env.GUIHAND_IPC_PATH);
   const dir = stateDir || process.env.GUIHAND_STATE_DIR || path.join(os.homedir(), ".guihand");
   if (process.platform === "win32") {
     let user = "user";
     try {
       user = os.userInfo().username;
     } catch {}
-    const ipcId = readIpcId(dir);
+    let ipcId = readIpcId(dir);
+    if (!ipcId) {
+      try {
+        ipcId = loadOrCreateIpcId(dir);
+      } catch {}
+    }
     const suffix = ipcId ? `-${ipcId.slice(0, 12)}` : "";
     return `\\\\.\\pipe\\guihand-bridge-${sanitizeName(user)}${suffix}`;
   }
@@ -199,6 +230,7 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
     if (process.platform === "win32") return;
     fs.mkdirSync(path.dirname(ipcPath), { recursive: true, mode: 0o700 });
     if (!fs.existsSync(ipcPath)) return;
+    assertNotSymlink(ipcPath);
     // Remove a stale socket only if nobody is listening on it.
     const alive = await new Promise((resolve) => {
       const probe = net.connect(ipcPath);
@@ -218,6 +250,49 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
     } catch {}
   }
 
+function hardenWindowsPipeDacl(ipcPath) {
+  if (process.platform !== "win32" || !/^\\\\\.\\pipe\\/i.test(String(ipcPath || ""))) {
+    return false;
+  }
+  try {
+    const ffi = require("koffi");
+    const advapi = ffi.load("advapi32.dll");
+    const kernel = ffi.load("kernel32.dll");
+    const ConvertSD = advapi.func(
+      "bool __stdcall ConvertStringSecurityDescriptorToSecurityDescriptorW(str16 StringSecurityDescriptor, uint32 StringSDRevision, _Out_ void **SecurityDescriptor, _Out_ uint32 *SecurityDescriptorSize)",
+    );
+    const GetSDDacl = advapi.func(
+      "bool __stdcall GetSecurityDescriptorDacl(void *pSecurityDescriptor, _Out_ bool *lpbDaclPresent, _Out_ void **pDacl, _Out_ bool *lpbDaclDefaulted)",
+    );
+    const SetNamedSecurityInfoW = advapi.func(
+      "uint32 __stdcall SetNamedSecurityInfoW(str16 pObjectName, int32 ObjectType, uint32 SecurityInfo, void *psidOwner, void *psidGroup, void *pDacl, void *pSacl)",
+    );
+    const LocalFree = kernel.func("void * __stdcall LocalFree(void *hMem)");
+    const pSd = [null];
+    const sdLen = [0];
+    // Protected DACL: SYSTEM + pipe owner (current user) only.
+    if (!ConvertSD("D:P(A;;GA;;;SY)(A;;GA;;;OW)", 1, pSd, sdLen) || !pSd[0]) {
+      return false;
+    }
+    try {
+      const present = [false];
+      const dacl = [null];
+      const defaulted = [false];
+      if (!GetSDDacl(pSd[0], present, dacl, defaulted) || !present[0]) {
+        return false;
+      }
+      // SE_KERNEL_OBJECT = 6 or SE_FILE_OBJECT = 1 (pipes accept SE_FILE_OBJECT);
+      // DACL_SECURITY_INFORMATION (0x4) | PROTECTED_DACL_SECURITY_INFORMATION (0x80000000).
+      const rc = SetNamedSecurityInfoW(ipcPath, 1, 0x80000004, null, null, dacl[0], null);
+      return rc === 0;
+    } finally {
+      LocalFree(pSd[0]);
+    }
+  } catch {
+    return false;
+  }
+}
+
   async function listen() {
     await prepareUnixSocket();
     await new Promise((resolve, reject) => {
@@ -233,7 +308,11 @@ function createIpcServer({ ipcPath, getSecret, onRequest, onClientChange, logger
       server.once("listening", onListening);
       server.listen(ipcPath);
     });
-    if (process.platform !== "win32") {
+    if (process.platform === "win32") {
+      if (!hardenWindowsPipeDacl(ipcPath)) {
+        log("Warning: could not apply restricted DACL to Windows named pipe.");
+      }
+    } else {
       try {
         fs.chmodSync(ipcPath, 0o600);
       } catch {}
@@ -281,8 +360,13 @@ function connectIpc({ ipcPath, getSecret, timeoutMs = HANDSHAKE_TIMEOUT_MS } = {
     const decode = createFrameDecoder((msg) => {
       if (!ready) {
         if (!serverNonce) {
-          if (!msg || msg.type !== "challenge" || typeof msg.nonce !== "string") {
-            fail(Error("IPC peer sent an unexpected greeting."));
+          if (
+            !msg ||
+            msg.type !== "challenge" ||
+            typeof msg.nonce !== "string" ||
+            msg.nonce.length < 32
+          ) {
+            fail(Error("IPC peer sent an unexpected or weak challenge."));
             return;
           }
           serverNonce = msg.nonce;

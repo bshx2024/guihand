@@ -1148,8 +1148,8 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 // --------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return false;
-  // 仅接受本扩展自身页面发出的内部消息
-  if (sender.id !== chrome.runtime.id) return false;
+  // 仅接受本扩展自身扩展页（非 content script / 网页标签）发出的内部消息
+  if (sender.id !== chrome.runtime.id || sender.tab) return false;
 
   // 4.0 侧边栏请求立即重连本地 Bridge
   if (message.type === 'GUIHAND_RECONNECT_BRIDGE') {
@@ -1732,10 +1732,11 @@ async function guardRemoteAction(action, data = {}) {
   if ((action === 'navigate' || action === 'create_tab') && data.url && !isSafeWebUrl(data.url)) {
     throw new Error('GuiHand 扩展仅允许打开 http/https 网页 (已拒绝 chrome://、扩展页、file://、javascript: 等)');
   }
-  if (action === 'open_sidepanel' || action === 'listTabs') return;
+  if (action === 'open_sidepanel') return;
   if (!(await hasWebAccess())) {
     throw new Error('GuiHand 尚未获得网页访问权限：请打开 GuiHand 侧边栏点击「授予网页访问权限」后重试');
   }
+  if (action === 'listTabs') return;
   if (NO_TAB_ACTIONS.has(action)) return;
   const tabId = await resolveTabId(data.tabId);
   const tab = await chrome.tabs.get(tabId);
@@ -2111,8 +2112,14 @@ async function handleBackgroundAction(action, data = {}) {
       const shotResult = await cdpCaptureScaledScreenshot(targetTabId, data.options || { quality: 80, scale: 0.8 });
       return { dataUrl: shotResult.dataUrl, width: shotResult.width, height: shotResult.height, isNativeCdp: true, tabId: targetTabId };
     } catch (e) {
+      // Fail closed on background tabs: never capture an unrelated active tab via captureVisibleTab(null).
+      const targetTab = await chrome.tabs.get(targetTabId);
+      const targetUrl = targetTab.pendingUrl || targetTab.url || '';
+      if (!targetTab.active || !isSafeWebUrl(targetUrl, { allowEmpty: false })) {
+        throw new Error('CDP 截屏失败且目标标签页非当前受允许的活动页，已拒绝回退截屏以防泄露其他标签页。');
+      }
       return new Promise((resolve, reject) => {
-        chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 80 }, (dataUrl) => {
+        chrome.tabs.captureVisibleTab(targetTab.windowId, { format: 'jpeg', quality: 80 }, (dataUrl) => {
           if (chrome.runtime.lastError || !dataUrl) {
             return reject(new Error(chrome.runtime.lastError ? chrome.runtime.lastError.message : '截图返回为空'));
           }
@@ -2612,15 +2619,52 @@ async function handleBackgroundAction(action, data = {}) {
 
 // --------------------------------------------------------------------------
 // 7. Service Worker 通信长连接下沉 (独立于 Sidepanel，支持 7x24h 纯后台自动化)
+//    Protocol v2: 双向 HMAC-SHA256 挑战应答，令牌永不以明文经 WebSocket 传输。
 // --------------------------------------------------------------------------
-const SERVER_URLS = ['ws://127.0.0.1:3010', 'ws://localhost:3010'];
+const SERVER_URLS = ['ws://127.0.0.1:3010'];
 const BRIDGE_TOKEN_KEY = 'guihand_bridge_token';
 const BRIDGE_AUTH_STATE_KEY = 'guihand_bridge_auth';
+const NATIVE_EVER_CONNECTED_KEY = 'guihand_native_ever_connected';
 let bgWs = null;
 let bgCandidateIdx = 0;
 let bgReconnectTimer = null;
 let bgHeartbeatTimer = null;
 let bgAuthed = false;
+let bgExpectedServerProof = null;
+
+async function computeWsHmacHex(secret, label, serverNonce, clientNonce) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    enc.encode(`${label}|${serverNonce}|${clientNonce}`),
+  );
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function randomHex32() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
 async function getBridgeToken() {
   try {
@@ -2644,16 +2688,29 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (bgWs) bgWs.close();
   } catch {}
   bgWs = null;
+  bgAuthed = false;
+  bgExpectedServerProof = null;
   connectBridgeWebSocket();
 });
 
-async function connectBridgeWebSocket() {
+async function connectBridgeWebSocket({ allowDowngrade = false } = {}) {
   // 原生通道已建立时不再连接 127.0.0.1:3010，避免端口抢占者接收指令
   if (nativeActive) return;
+  if (!allowDowngrade) {
+    try {
+      const flag = await chrome.storage.local.get(NATIVE_EVER_CONNECTED_KEY);
+      if (flag && flag[NATIVE_EVER_CONNECTED_KEY] === true) {
+        // Once Native Messaging succeeded, refuse silent downgrade to WS.
+        return;
+      }
+    } catch {}
+  }
   if (bgWs && (bgWs.readyState === WebSocket.OPEN || bgWs.readyState === WebSocket.CONNECTING)) {
     return;
   }
   const token = await getBridgeToken();
+  // Re-check nativeActive after await to prevent startup/reconnect races.
+  if (nativeActive) return;
   if (!token) {
     // 未配对：不连接本地 Bridge，等待用户在侧边栏粘贴配对令牌
     setBridgeAuthState('missing');
@@ -2665,12 +2722,14 @@ async function connectBridgeWebSocket() {
   }
   const url = SERVER_URLS[bgCandidateIdx % SERVER_URLS.length];
   try {
-    bgWs = new WebSocket(url);
+    const ws = new WebSocket(url);
+    bgWs = ws;
     bgAuthed = false;
+    bgExpectedServerProof = null;
 
-    bgWs.onopen = () => {
-      console.log(`[GuiHand Background] 已连接本地 Bridge，正在认证: ${url}`);
-      bgWs.send(JSON.stringify({ type: 'hello', role: 'background', token }));
+    ws.onopen = () => {
+      if (bgWs !== ws) return;
+      console.log(`[GuiHand Background] 已连接本地 Bridge，等待服务端挑战: ${url}`);
       if (bgReconnectTimer) {
         clearInterval(bgReconnectTimer);
         bgReconnectTimer = null;
@@ -2678,27 +2737,48 @@ async function connectBridgeWebSocket() {
       if (bgHeartbeatTimer) clearInterval(bgHeartbeatTimer);
       // 10s 心跳保活，防止 MV3 Service Worker 意外休眠
       bgHeartbeatTimer = setInterval(() => {
-        if (bgWs && bgWs.readyState === WebSocket.OPEN) {
-          bgWs.send(JSON.stringify({ type: 'ping' }));
+        if (ws && ws.readyState === WebSocket.OPEN && bgAuthed) {
+          ws.send(JSON.stringify({ type: 'ping' }));
         }
       }, 10000);
     };
 
-    bgWs.onmessage = async (event) => {
+    ws.onmessage = async (event) => {
       try {
+        if (bgWs !== ws) return;
         const payload = JSON.parse(event.data);
-        if (payload && payload.type === 'auth_ok') {
-          bgAuthed = true;
-          setBridgeAuthState('ok');
+        if (!payload || typeof payload !== 'object') return;
+        if (!bgAuthed && payload.type === 'challenge' && payload.v === 2 && typeof payload.nonce === 'string' && payload.nonce.length >= 32) {
+          const clientNonce = randomHex32();
+          const clientProof = await computeWsHmacHex(token, 'guihand-ws-client', payload.nonce, clientNonce);
+          bgExpectedServerProof = await computeWsHmacHex(token, 'guihand-ws-server', payload.nonce, clientNonce);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'auth', v: 2, role: 'background', nonce: clientNonce, proof: clientProof }));
+          }
           return;
         }
-        if (payload && payload.type === 'auth_error') {
+        if (payload.type === 'auth_ok') {
+          if (payload.v === 2 && bgExpectedServerProof && timingSafeEqualHex(payload.proof, bgExpectedServerProof)) {
+            bgAuthed = true;
+            bgExpectedServerProof = null;
+            setBridgeAuthState('ok');
+          } else {
+            bgAuthed = false;
+            bgExpectedServerProof = null;
+            setBridgeAuthState('invalid');
+            try { ws.close(); } catch {}
+          }
+          return;
+        }
+        if (payload.type === 'auth_error') {
           bgAuthed = false;
+          bgExpectedServerProof = null;
           setBridgeAuthState('invalid');
-          console.warn('[GuiHand Background] 配对令牌无效，请在侧边栏重新粘贴 (npx guihand --pair-token)');
+          console.warn('[GuiHand Background] 配对令牌无效或协议不匹配:', payload.error || '');
+          try { ws.close(); } catch {}
           return;
         }
-        // 仅在认证成功后执行 Bridge 下发的指令
+        // 仅在双向 HMAC 认证成功后执行 Bridge 下发的指令
         if (!bgAuthed) return;
         const { id, action, data, tabId, sessionId } = payload;
         if (!action) return;
@@ -2709,21 +2789,33 @@ async function connectBridgeWebSocket() {
 
         try {
           const res = await handleRemoteAction(action, mergedData);
-          bgWs.send(JSON.stringify({ id, type: 'response', data: res }));
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ id, type: 'response', data: res }));
+          }
         } catch (actErr) {
-          bgWs.send(JSON.stringify({ id, type: 'response', error: actErr.message }));
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ id, type: 'response', error: actErr.message }));
+          }
         }
       } catch (err) {
         console.error('[GuiHand Background] 处理 Bridge 消息异常:', err);
       }
     };
 
-    bgWs.onclose = () => {
+    ws.onclose = () => {
+      if (bgWs === ws) {
+        bgAuthed = false;
+        bgExpectedServerProof = null;
+      }
       if (bgHeartbeatTimer) clearInterval(bgHeartbeatTimer);
       startBgReconnect();
     };
 
-    bgWs.onerror = () => {
+    ws.onerror = () => {
+      if (bgWs === ws) {
+        bgAuthed = false;
+        bgExpectedServerProof = null;
+      }
       if (bgHeartbeatTimer) clearInterval(bgHeartbeatTimer);
       startBgReconnect();
     };
@@ -2788,6 +2880,9 @@ function connectNativeHost() {
     if (msg.type === 'host_status') {
       nativeActive = true;
       setNativeState({ state: msg.listening ? 'connected' : 'busy', clients: msg.clients || 0, error: msg.error || '' });
+      if (msg.listening) {
+        try { chrome.storage.local.set({ [NATIVE_EVER_CONNECTED_KEY]: true }); } catch {}
+      }
       // 原生通道可用：关闭 WebSocket 兜底连接
       if (bgReconnectTimer) {
         clearInterval(bgReconnectTimer);
@@ -2796,6 +2891,8 @@ function connectNativeHost() {
       if (bgWs) {
         try { bgWs.close(); } catch {}
         bgWs = null;
+        bgAuthed = false;
+        bgExpectedServerProof = null;
       }
       return;
     }
@@ -2826,8 +2923,10 @@ function connectNativeHost() {
     nativeActive = false;
     const missing = /not found|forbidden|not allowed/i.test(err || '');
     setNativeState({ state: missing ? 'missing' : 'error', error: err || 'disconnected' });
-    // 原生 Host 未安装或异常时，回退到令牌保护的 WebSocket
-    connectBridgeWebSocket();
+    // Only fall back to WebSocket if native host is definitively missing (never on transient disconnect).
+    if (missing) {
+      connectBridgeWebSocket();
+    }
     scheduleNativeRetry(missing ? 60000 : wasActive ? 2000 : 10000);
   });
 
@@ -2836,10 +2935,28 @@ function connectNativeHost() {
   } catch {}
 }
 
-// 扩展初始化：优先原生通道，WebSocket 作为兜底
+// 扩展撤回网页访问权限时立即断开所有活跃 CDP 调试器并清理诊断缓存
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener((removed) => {
+    const origins = Array.isArray(removed?.origins) ? removed.origins : [];
+    if (!origins.some((o) => WEB_ORIGINS.includes(o))) return;
+    for (const tabId of [...attachedTabs]) {
+      try {
+        chrome.debugger.detach({ tabId }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {}
+      clearCdpState(tabId);
+    }
+    axSnapshots.clear();
+    diagBuffers.clear();
+    for (const tabId of [...tabWaiters.keys()]) {
+      cancelTabWaiters(tabId, 'permission_revoked');
+    }
+  });
+}
+
+// 扩展初始化：优先原生通道；仅当确认未安装 Native Host 时才按需回退 WS。
 try {
   connectNativeHost();
-} catch (e) {}
-try {
-  setTimeout(() => connectBridgeWebSocket(), 1500);
 } catch (e) {}

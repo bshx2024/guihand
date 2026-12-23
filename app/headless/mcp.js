@@ -178,7 +178,7 @@ function validateCrop(crop) {
 }
 
 function sanitizeSteps(steps) {
-  if (!Array.isArray(steps) || !steps.length)
+  if (!Array.isArray(steps) || !steps.length || steps.length > 8)
     throw Error("steps must be a non-empty array of 1–8 actions.");
   return steps.map((step, idx) => {
     if (!step || typeof step !== "object" || Array.isArray(step))
@@ -190,11 +190,32 @@ function sanitizeSteps(steps) {
         `Unsupported action "${step.action}". Allowed: ${ACT_ACTIONS.join(", ")}.`,
       );
     const clean = { action: step.action };
-    if (step.x !== undefined) clean.x = step.x;
-    if (step.y !== undefined) clean.y = step.y;
-    if (step.dy !== undefined) clean.dy = step.dy;
-    if (step.text !== undefined) clean.text = step.text;
-    if (step.ms !== undefined) clean.ms = step.ms;
+    if (step.x !== undefined) {
+      const n = Number(step.x);
+      if (!Number.isFinite(n) || n < 0 || n > 1000) throw Error(`Invalid x coordinate at steps[${idx}].`);
+      clean.x = n;
+    }
+    if (step.y !== undefined) {
+      const n = Number(step.y);
+      if (!Number.isFinite(n) || n < 0 || n > 1000) throw Error(`Invalid y coordinate at steps[${idx}].`);
+      clean.y = n;
+    }
+    if (step.dy !== undefined) {
+      const n = Number(step.dy);
+      if (!Number.isFinite(n) || Math.abs(n) > 3000) throw Error(`Invalid dy scroll delta at steps[${idx}].`);
+      clean.dy = n;
+    }
+    if (step.text !== undefined) {
+      if (typeof step.text !== "string" || step.text.length > 10_000) {
+        throw Error(`Invalid text at steps[${idx}].`);
+      }
+      clean.text = step.text;
+    }
+    if (step.ms !== undefined) {
+      const n = Number(step.ms);
+      if (!Number.isFinite(n) || n < 0 || n > 10_000) throw Error(`Invalid wait ms at steps[${idx}].`);
+      clean.ms = Math.trunc(n);
+    }
     return clean;
   });
 }
@@ -920,6 +941,11 @@ function createMcpServer({
         `Stale or unknown browser snapshotId "${step.snapshotId}". Call browser_read(mode="snapshot") again.`,
       );
     }
+    if (snap.tabId !== undefined && step.tabId !== snap.tabId) {
+      throw Error(
+        `Cross-tab uid rejected: snapshot "${step.snapshotId}" belongs to tab ${snap.tabId}, not ${step.tabId ?? "active"}. Call browser_read(mode="snapshot") on the target tab.`,
+      );
+    }
     const meta = snap.nodes.get(step.uid);
     if (!meta) {
       throw Error(
@@ -927,15 +953,27 @@ function createMcpServer({
       );
     }
     const synthLabel = [meta.role, meta.name].filter(Boolean).join(" ").trim();
+    const mergedSelector =
+      step.selector && synthLabel && !step.selector.includes(synthLabel)
+        ? `${step.selector} ${synthLabel}`
+        : step.selector || synthLabel || step.uid;
     return {
       ...step,
-      // Feed resolved AX role/name into browserStepRisks so uid cannot bypass policy checks.
-      selector: step.selector || synthLabel || step.uid,
+      // Always preserve resolved AX role/name so caller-supplied selector cannot mask risk checks.
+      selector: mergedSelector,
       text:
         step.action === "click" || step.action === "keypress"
           ? [step.text, meta.name].filter(Boolean).join(" ")
           : step.text,
     };
+  }
+
+  function invalidateBrowserAxForTab(tabId) {
+    for (const [sid, snap] of browserAxSnapshots.entries()) {
+      if (tabId === undefined || snap.tabId === tabId) {
+        browserAxSnapshots.delete(sid);
+      }
+    }
   }
   const runners = new Map();
   const inFlight = new Map();
@@ -1146,9 +1184,12 @@ function createMcpServer({
   function checkWindowAppPolicy(win) {
     if (!hasDesktopAppPolicy()) return { allowed: true };
     if (!win || typeof win !== "object") {
-      return activePolicy.desktop.allowApps.length > 0
-        ? { allowed: false, reason: "Foreground window is unknown; cannot verify desktop.allowApps." }
-        : { allowed: true };
+      return {
+        allowed: false,
+        reason: activePolicy.desktop.allowApps.length > 0
+          ? "Foreground window is unknown; cannot verify desktop.allowApps."
+          : "Foreground window is unknown; cannot verify desktop.blockApps.",
+      };
     }
     const proc = String(win.process || "").trim();
     const title = String(win.title || "").trim();
@@ -1230,11 +1271,13 @@ function createMcpServer({
         if (step.tabId !== undefined) explicitTabs.add(step.tabId);
         else if (!created) needActive = true;
       }
-      if (domainScoped) {
+      if (explicitTabs.size || needActive) {
         const urls = [];
         if (explicitTabs.size) urls.push(...(await tabUrlsFor([...explicitTabs], signal)));
         if (needActive) urls.push(...(await tabUrlsFor("active", signal)));
-        for (const url of urls) useUrl(url, { allowEmpty: false });
+        for (const url of urls) {
+          useUrl(url, { allowEmpty: !domainScoped });
+        }
       }
       const riskSteps = steps.map((step) => {
         if (!step.uid) return step;
@@ -1246,14 +1289,16 @@ function createMcpServer({
         }
       });
       reasons.push(...browserStepRisks(riskSteps));
-    } else if (name === "browser_read" && domainScoped) {
+    } else if (name === "browser_read") {
       const mode = params.mode || "content";
       if (mode !== "tabs") {
         const urls = await tabUrlsFor(
           params.tabId !== undefined ? [params.tabId] : "active",
           signal,
         );
-        for (const url of urls) useUrl(url, { confirmable: false, allowEmpty: false });
+        for (const url of urls) {
+          useUrl(url, { confirmable: false, allowEmpty: !domainScoped });
+        }
       }
     } else if (name === "desktop_act" && !readOnly) {
       const steps = sanitizeSteps(params.steps);
@@ -1269,6 +1314,18 @@ function createMcpServer({
     } else if (name === "desktop_click_control" && !readOnly) {
       if (hasDesktopAppPolicy()) {
         useWindow(await getForegroundWindow(signal));
+      }
+      const snapTarget =
+        lastSnapshot && Number.isInteger(params.index)
+          ? lastSnapshot.entries.find((e) => e.index === params.index)?.item
+          : typeof params.name === "string" && lastSnapshot
+            ? lastSnapshot.entries.find((e) =>
+                String(e.item?.name || "").toLowerCase() === params.name.trim().toLowerCase(),
+              )?.item
+            : null;
+      if (snapTarget) {
+        const cRisk = controlRisk(snapTarget.name);
+        if (cRisk) reasons.push(cRisk);
       }
     } else if (name === "desktop_windows" && !readOnly) {
       const action = params.action || "list";
@@ -1297,6 +1354,7 @@ function createMcpServer({
             }
           } catch (err) {
             if (err?.policyBlocked) throw err;
+            deny(`Unable to verify target window "${params.query}" against GuiHand policy: ${err.message}`);
           }
         }
       }
@@ -1316,14 +1374,26 @@ function createMcpServer({
         (name === "desktop_act" &&
           Array.isArray(params.steps) &&
           params.steps.some((s) =>
-            s && (s.action === "paste" || s.action === "type" || s.action === "press" || s.action === "open"),
+            s &&
+            [
+              "paste",
+              "type",
+              "press",
+              "open",
+              "click",
+              "double_click",
+              "right_click",
+              "move",
+              "scroll",
+            ].includes(s.action),
           )) ||
-        name === "desktop_click_control";
+        name === "desktop_click_control" ||
+        (name === "desktop_windows" && ["focus", "launch"].includes(params.action || "list"));
       const taintedBrowser =
         name === "browser_act" &&
         Array.isArray(params.steps) &&
         params.steps.some((s) =>
-          s && ["navigate", "create_tab", "click", "type", "keypress"].includes(s.action),
+          s && ["navigate", "create_tab", "close_tab", "click", "type", "keypress"].includes(s.action),
         );
       if (taintedDesktop || taintedBrowser) {
         reasons.push(
@@ -1345,9 +1415,10 @@ function createMcpServer({
     await confirmOrThrow(name, params, reasons, signal, ctx, {
       forceConfirm: emergencyArmed || Boolean(activePolicy.strictTaint && untrustedTaint),
     });
-    if (emergencyArmed) emergencyStop.clear();
-    if (ctx?.decision === "confirmed" && untrustedTaint) {
-      untrustedTaint = null;
+    if (ctx) {
+      ctx.pendingEmergencyClear = emergencyArmed;
+      ctx.pendingTaintClear = Boolean(ctx.decision === "confirmed" && untrustedTaint);
+      ctx.preConfirmed = reasons.length > 0 && ctx.decision === "confirmed";
     }
   }
 
@@ -2254,7 +2325,17 @@ function createMcpServer({
         const baselineSnap = lastSnapshot;
         const { index, item } = entry;
         const risk = controlRisk(item.name);
-        if (risk) await confirmOrThrow(name, params, [risk], signal, ctx);
+        if (risk && !ctx?.preConfirmed) {
+          await confirmOrThrow(name, params, [risk], signal, ctx);
+        }
+        if (ctx?.pendingEmergencyClear) {
+          emergencyStop.clear();
+          ctx.pendingEmergencyClear = false;
+        }
+        if (ctx?.pendingTaintClear) {
+          untrustedTaint = null;
+          ctx.pendingTaintClear = false;
+        }
         const useNative = item.role === "button" && params.native !== false;
         let method;
         if (useNative) {
@@ -2777,6 +2858,7 @@ function createMcpServer({
       const bridge = getBrowser();
       if (mode === "tabs") {
         const tabs = await bridge.action("listTabs", {}, signal);
+        untrustedTaint = { source: "browser_read:tabs", at: now() };
         return {
           content: [
             {
@@ -2826,6 +2908,7 @@ function createMcpServer({
       }
       const shot = await bridge.action("screenshot", data, signal);
       if (!shot?.dataUrl) throw Error("Browser screenshot returned empty data.");
+      untrustedTaint = { source: "browser_read:screenshot", at: now() };
       const { mimeType, data: b64 } = parseDataUrl(shot.dataUrl);
       return { content: [{ type: "image", data: b64, mimeType }] };
     }
@@ -2860,18 +2943,17 @@ function createMcpServer({
         if (step.action === "create_tab" && res?.tabId !== undefined) {
           lastTabId = res.tabId;
         }
+        if (["navigate", "click", "create_tab", "close_tab"].includes(step.action)) {
+          invalidateBrowserAxForTab(step.action === "create_tab" ? undefined : lastTabId);
+        }
         results.push({ action: step.action, result: res ?? { ok: true } });
 
         // Re-verify tab URL after navigation/tab creation to defeat redirect TOCTOU.
-        if (
-          domainScoped &&
-          (step.action === "navigate" || step.action === "create_tab") &&
-          (i < steps.length - 1 || Boolean(params.read))
-        ) {
+        if (step.action === "navigate" || step.action === "create_tab") {
           const checkTarget = lastTabId !== undefined ? [lastTabId] : "active";
           const currentUrls = await tabUrlsFor(checkTarget, signal);
           for (const currentUrl of currentUrls) {
-            const verdict = checkUrl(activePolicy, currentUrl, { allowEmpty: false });
+            const verdict = checkUrl(activePolicy, currentUrl, { allowEmpty: !domainScoped });
             if (!verdict.allowed) {
               throw policyError(
                 `Blocked by GuiHand policy after navigation: ${verdict.reason}`,
@@ -3078,15 +3160,23 @@ function createMcpServer({
       };
       try {
         await enforcePolicy(toolName, params?.arguments, controller.signal, ctx);
-        if (mutating) {
-          actionBudget.consume();
-        }
         const result = await runTool(
           toolName,
           params?.arguments,
           controller.signal,
           ctx,
         );
+        if (ctx.pendingEmergencyClear) {
+          emergencyStop.clear();
+          ctx.pendingEmergencyClear = false;
+        }
+        if (ctx.pendingTaintClear) {
+          untrustedTaint = null;
+          ctx.pendingTaintClear = false;
+        }
+        if (mutating) {
+          actionBudget.consume();
+        }
         auditEntry({ ok: !result?.isError });
         return rpcResult(id, result);
       } catch (error) {
@@ -3099,7 +3189,7 @@ function createMcpServer({
         });
         if (error && typeof error.rpcCode === "number")
           return rpcError(id, error.rpcCode, error.message);
-        let msg = error?.message || String(error);
+        let msg = redactAuditText(error?.message || String(error), 400);
         if (/Cannot find (the native Koffi module|module 'koffi')/i.test(msg)) {
           const pluginRoot = path.resolve(__dirname, "../..");
           msg += ` Run "npm install" inside "${pluginRoot}" to install native desktop bindings.`;
@@ -3224,8 +3314,8 @@ function createMcpServer({
 
 function usage() {
   return `Usage: guihand [--slow] [--read-only] [--cockpit [--lan] [--cockpit-port <port>] [--no-open]]
-               [--install-native-host [--extension-id <ids>]]
-               [--uninstall-native-host] [--pair-token] [-h|--help]
+               [--install-native-host [--extension-id <ids>]] [--uninstall-native-host]
+               [--doctor] [--rotate-tokens] [--revoke-all] [--pair-token] [-h|--help]
 
 Runs the GuiHand MCP stdio server exposing native desktop UIA controls, Chrome DOM bridge, and AI gateway tools.
 
@@ -3238,6 +3328,9 @@ Runs the GuiHand MCP stdio server exposing native desktop UIA controls, Chrome D
   --install-native-host    Register the Chrome/Edge Native Messaging host (recommended; no pairing needed), then exit.
   --extension-id <ids>     Extra comma-separated extension IDs allowed to use the host (e.g. a forked build).
   --uninstall-native-host  Remove the Native Messaging host registration, then exit.
+  --doctor                 Run local security configuration self-check, then exit.
+  --rotate-tokens          Rotate bridge_token, ipc_secret, and ipc-id (cleans legacy token file), then exit.
+  --revoke-all             Revoke all local bridge/IPC tokens, TLS certs, and Native Host registration, then exit.
   --pair-token             Print the legacy WebSocket pairing token for the Chrome extension, then exit.
   -h, --help               Show this help.
 `;
@@ -3258,6 +3351,9 @@ function parseCliArgs(argv) {
       "install-native-host": { type: "boolean", default: false },
       "uninstall-native-host": { type: "boolean", default: false },
       "extension-id": { type: "string", default: "" },
+      doctor: { type: "boolean", default: false },
+      "rotate-tokens": { type: "boolean", default: false },
+      "revoke-all": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
@@ -3280,6 +3376,9 @@ function parseCliArgs(argv) {
     installNativeHost: parsed.values["install-native-host"],
     uninstallNativeHost: parsed.values["uninstall-native-host"],
     extensionId: parsed.values["extension-id"],
+    doctor: parsed.values.doctor,
+    rotateTokens: parsed.values["rotate-tokens"],
+    revokeAll: parsed.values["revoke-all"],
     help: parsed.values.help,
   };
 }
@@ -3334,6 +3433,28 @@ async function main(
       stderr.write(`Failed: ${error.message}\n`);
       return 1;
     }
+  }
+  if (options.doctor || options.rotateTokens || options.revokeAll) {
+    const {
+      runSecurityDoctor,
+      rotateLocalTokens,
+      revokeAllLocalState,
+    } = require("./doctor");
+    const { defaultStateDir } = require("../gateway/config");
+    const stateDir = defaultStateDir();
+    if (options.doctor) {
+      const report = runSecurityDoctor({ stateDir });
+      output.write(JSON.stringify(report, null, 2) + "\n");
+      return report.ok ? 0 : 1;
+    }
+    if (options.rotateTokens) {
+      const res = rotateLocalTokens({ stateDir });
+      output.write(JSON.stringify(res, null, 2) + "\n");
+      return 0;
+    }
+    const res = revokeAllLocalState({ stateDir });
+    output.write(JSON.stringify(res, null, 2) + "\n");
+    return 0;
   }
   if (options.pairToken) {
     const { loadOrCreateBridgeToken } = require("./bridge-auth");

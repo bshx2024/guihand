@@ -361,13 +361,29 @@ function matchInstantCommand(
     }
   }
 
-  // 7. Reuse GuiHand's existing LocalCommands (e.g. arrow keys) strictly when safe
+  // 7. Reuse GuiHand's existing LocalCommands strictly for safe, reversible navigation keys.
+  const SAFE_INSTANT_KEYS = new Set([
+    "up",
+    "down",
+    "left",
+    "right",
+    "pageup",
+    "pagedown",
+    "home",
+    "end",
+    "space",
+    "escape",
+  ]);
   const lc = new LocalCommands();
   const fallback = lc.match(rawStr, "zh");
-  if (fallback && (fallback.action === "press" || fallback.action === "open")) {
+  if (
+    fallback &&
+    fallback.action === "press" &&
+    SAFE_INSTANT_KEYS.has(String(fallback.text || "").toLowerCase())
+  ) {
     return {
       kind: "desktop_act",
-      label: fallback.action === "open" ? `打开 ${fallback.text}` : `按键 ${fallback.text}`,
+      label: `按键 ${fallback.text}`,
       steps: [fallback],
     };
   }

@@ -257,18 +257,16 @@ async function checkBridgeHealth() {
   if (!token) {
     return renderBridgeState('unpaired');
   }
+  // Never transmit the bearer token over HTTP during the 5s health poll;
+  // rely on the Service Worker's mutually authenticated WS v2 handshake state.
   try {
-    const res = await fetch(`${BRIDGE_HTTP_URL}/api/status`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (res.status === 401) {
-      return renderBridgeState('invalid');
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (data?.connections?.hasPrimary) {
+    const storedAuth = await chrome.storage.local.get(BRIDGE_AUTH_STATE_KEY);
+    const authState = storedAuth[BRIDGE_AUTH_STATE_KEY];
+    if (authState === 'ok') {
       return renderBridgeState('connected');
+    }
+    if (authState === 'invalid') {
+      return renderBridgeState('invalid');
     }
     renderBridgeState('waiting');
     try {

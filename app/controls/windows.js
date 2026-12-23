@@ -224,6 +224,16 @@ public sealed class ActiveWindow {
   }
 
   public void Walk() {
+    if (IsPasswordManagerProcess(owner)) {
+      focused = new FocusInfo { editable = false, readOnly = false, isPassword = false, sensitive = true, role = null, name = null, reason = "password_manager" };
+      return;
+    }
+    try {
+      if (HasSensitiveKeyword(root.Current.Name)) {
+        focused = new FocusInfo { editable = false, readOnly = false, isPassword = false, sensitive = true, role = null, name = null, reason = "sensitive_window" };
+        return;
+      }
+    } catch {}
     Visit(root, 0);
     if (timer.ElapsedMilliseconds < 500) {
       focused = ProbeFocus();

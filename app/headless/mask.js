@@ -4,8 +4,11 @@ const zlib = require("node:zlib");
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+const INVISIBLE_FORMAT_RE =
+  /[\p{Cf}\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu;
+
 const SENSITIVE_FIELD_RE =
-  /(?:password|passcode|passwd|secret|api[ _-]?key|private[ _-]?key|access[ _-]?token|auth[ _-]?token|\bbearer\b|verification[ _-]?code|security[ _-]?code|\botp\b|\bcvv\b|\bcvc\b|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{8,}|\bxox[baprs]-|密码|口令|密钥|私钥|验证码|安全码)/iu;
+  /(?:password|passcode|passwd|pwd|secret|api[ _-]?key|private[ _-]?key|access[ _-]?token|auth[ _-]?token|refresh[ _-]?token|client[ _-]?secret|\bbearer\b|verification[ _-]?code|security[ _-]?code|\botp\b|one[ _-]?time|\b2fa\b|\btotp\b|\bcvv\b|\bcvc\b|\bpin\b|\bssn\b|card[ _-]?num|cc[ _-]?num|credit[ _-]?card|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{8,}|\bxox[baprs]-|密码|口令|密钥|私钥|验证码|安全码|卡号|身份证|助记词|恢复码)/iu;
 
 let crcTable = null;
 function computeCrc32(buf) {
@@ -28,7 +31,9 @@ function computeCrc32(buf) {
 }
 
 function isSensitiveFieldName(name) {
-  return typeof name === "string" && SENSITIVE_FIELD_RE.test(name);
+  if (typeof name !== "string") return false;
+  const norm = name.normalize("NFKC").replace(INVISIBLE_FORMAT_RE, "");
+  return SENSITIVE_FIELD_RE.test(norm);
 }
 
 function sanitizeRect(rect) {
@@ -53,7 +58,7 @@ function extractMaskRects(snapshot) {
   const out = [];
   const seen = new Set();
   const push = (candidate) => {
-    if (out.length >= 32) return;
+    if (out.length >= 128) return;
     const clean = sanitizeRect(candidate);
     if (!clean) return;
     const key = `${Math.round(clean.x)},${Math.round(clean.y)},${Math.round(clean.width)},${Math.round(clean.height)}`;
@@ -240,14 +245,16 @@ function decodePng(buf) {
   }
 
   let raw;
+  const stride = width * bpp;
+  const maxOutputLength = height * (stride + 1);
+  if (maxOutputLength > 256 * 1024 * 1024) return null;
   try {
-    raw = zlib.inflateSync(Buffer.concat(idats));
+    raw = zlib.inflateSync(Buffer.concat(idats), { maxOutputLength });
   } catch {
     return null;
   }
 
-  const stride = width * bpp;
-  if (raw.length < height * (stride + 1)) return null;
+  if (raw.length < maxOutputLength) return null;
   const pixels = Buffer.allocUnsafe(height * stride);
 
   for (let y = 0; y < height; y++) {
@@ -326,7 +333,9 @@ function maskPngBuffer(buf, rects) {
   const { width, height, colorType, bpp, pixels } = decoded;
   const hasAlpha = colorType === 4 || colorType === 6;
   const pixelRects = scaleMasksToPixels(rects, width, height);
-  if (!pixelRects.length) return buf;
+  if (!pixelRects.length) {
+    throw Error("Refused to return unmasked PNG image: projected mask regions produced no pixel rects.");
+  }
 
   const stride = width * bpp;
   for (const r of pixelRects) {

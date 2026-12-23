@@ -88,6 +88,7 @@ async function fetchGatewayModels(
     response = await fetchImpl(`${config.openaiBaseUrl}/models`, {
       method: "GET",
       headers: buildAuthHeaders(config),
+      redirect: "error",
       signal: createGatewaySignal(signal, timeoutMs),
     });
   } catch (error) {
@@ -203,6 +204,7 @@ async function runGatewayChat(
       method: "POST",
       headers: buildAuthHeaders(config),
       body: JSON.stringify(body),
+      redirect: "error",
       signal: createGatewaySignal(signal, timeoutMs),
     });
   } catch (error) {
@@ -335,6 +337,7 @@ async function streamGatewayChat(
       method: "POST",
       headers,
       body: JSON.stringify(body),
+      redirect: "error",
       signal: createGatewaySignal(signal, timeoutMs),
     });
   } catch (error) {
@@ -461,6 +464,9 @@ async function streamGatewayChat(
             : "";
         if (!delta) continue;
         fullText += delta;
+        if (fullText.length > 1024 * 1024) {
+          throw Error("模型网关流式响应超过 1 MB 上限，已中止。");
+        }
         lineBuffer += delta;
         onDelta?.(delta);
         await flushLines(false);
@@ -514,25 +520,34 @@ async function transcribeGatewayAudio(
   if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) {
     throw Error("audioBuffer must be a non-empty Buffer.");
   }
+  if (audioBuffer.length > 25 * 1024 * 1024) {
+    throw Error("audioBuffer exceeds 25 MB upload limit.");
+  }
+  const safeMime =
+    /^audio\/[a-z0-9.+-]+$/i.test(String(mimeType || "").trim())
+      ? String(mimeType).trim()
+      : "audio/webm";
+  const rawName = String(filename || "speech.webm").split(/[\\/]/).pop() || "speech.webm";
+  const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64) || "speech.webm";
 
   const resolvedFilename =
     filename !== "speech.webm"
-      ? filename
-      : mimeType.includes("mp4") || mimeType.includes("m4a") || mimeType.includes("aac")
+      ? safeName
+      : safeMime.includes("mp4") || safeMime.includes("m4a") || safeMime.includes("aac")
         ? "speech.m4a"
-        : mimeType.includes("wav")
+        : safeMime.includes("wav")
           ? "speech.wav"
-          : mimeType.includes("ogg")
+          : safeMime.includes("ogg")
             ? "speech.ogg"
             : "speech.webm";
   const sttModel =
     String(model || process.env.GUIHAND_STT_MODEL || "whisper-1").trim();
   const form = new FormData();
-  form.append("file", new Blob([audioBuffer], { type: mimeType }), resolvedFilename);
+  form.append("file", new Blob([audioBuffer], { type: safeMime }), resolvedFilename);
   form.append("model", sttModel);
   form.append("response_format", "json");
-  if (typeof language === "string" && language.trim()) {
-    form.append("language", language.trim().slice(0, 12));
+  if (typeof language === "string" && /^[A-Za-z-]{2,12}$/.test(language.trim())) {
+    form.append("language", language.trim());
   }
 
   const headers = { Accept: "application/json" };
@@ -548,6 +563,7 @@ async function transcribeGatewayAudio(
         method: "POST",
         headers,
         body: form,
+        redirect: "error",
         signal: createGatewaySignal(signal, timeoutMs),
       },
     );

@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createSecretStore } = require("./keychain");
+const { assertNotSymlink, writePrivateFileAtomic } = require("../headless/fs-security");
 
 const APIVALE_KEYS_URL = "https://apivale.com/keys";
 const APIVALE_WALLET_URL = "https://apivale.com/wallet";
@@ -96,6 +97,24 @@ function gatewayConfigPath(stateDir = defaultStateDir()) {
   return path.join(stateDir, "gateway.json");
 }
 
+function isBlockedGatewayHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "0.0.0.0" || h === "::") return true;
+  // Block cloud metadata / link-local ranges (169.254.0.0/16, fe80::/10)
+  if (/^169\.254\./.test(h)) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return true;
+  if (/^::ffff:169\.254\./i.test(h)) return true;
+  // Block multicast (224.0.0.0/4, ff00::/8)
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    if (a >= 224 && a <= 239) return true;
+  }
+  if (/^ff[0-9a-f]{2}:/i.test(h)) return true;
+  return false;
+}
+
 function isAllowedGatewayBaseUrl(raw) {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return false;
@@ -105,6 +124,10 @@ function isAllowedGatewayBaseUrl(raw) {
   } catch {
     return false;
   }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return false;
+  }
+  if (isBlockedGatewayHost(parsed.hostname)) return false;
   if (parsed.protocol === "https:") return true;
   if (parsed.protocol === "http:") {
     const h = parsed.hostname.toLowerCase();
@@ -256,12 +279,8 @@ function readRawGatewayJson(stateDir) {
 }
 
 function writeRawGatewayJson(stateDir, payload) {
-  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const file = gatewayConfigPath(stateDir);
-  fs.writeFileSync(file, JSON.stringify(payload, null, 2), {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  assertNotSymlink(gatewayConfigPath(stateDir));
+  writePrivateFileAtomic(gatewayConfigPath(stateDir), JSON.stringify(payload, null, 2));
 }
 
 function loadStoredGatewayState({

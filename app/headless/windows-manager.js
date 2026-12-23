@@ -22,11 +22,23 @@ function readNullTerminated(buf, offset, maxEnd, unicode) {
   return buf.subarray(offset, end).toString("latin1").trim();
 }
 
+function expandWinEnvVars(rawPath, env = process.env) {
+  return String(rawPath || "").replace(/%([^%]+)%/g, (_m, name) => {
+    const target = String(name || "").toLowerCase();
+    for (const [k, v] of Object.entries(env)) {
+      if (k.toLowerCase() === target && typeof v === "string") return v;
+    }
+    return `%${name}%`;
+  });
+}
+
 function readLnkTargetInfo(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 76) return null;
   if (buf.readUInt32LE(0) !== 0x4c) return null;
   if (!buf.subarray(4, 20).equals(LNK_CLSID)) return null;
   const flags = buf.readUInt32LE(20);
+  const forceNoLinkInfo = (flags & 0x100) !== 0;
+  const hasExpString = (flags & 0x200) !== 0;
   const isUnicode = (flags & 0x80) !== 0;
   let pos = 76;
   if (flags & 0x01) {
@@ -34,7 +46,7 @@ function readLnkTargetInfo(buf) {
     const idLen = buf.readUInt16LE(pos);
     pos += 2 + idLen;
   }
-  let targetPath = "";
+  let linkInfoPath = "";
   if (flags & 0x02) {
     if (pos + 12 > buf.length) return null;
     const infoSize = buf.readUInt32LE(pos);
@@ -42,14 +54,25 @@ function readLnkTargetInfo(buf) {
     if (infoSize < 12 || infoEnd > buf.length) return null;
     const headerSize = buf.readUInt32LE(pos + 4);
     const infoFlags = buf.readUInt32LE(pos + 8);
-    if (infoFlags & 0x01) {
-      if (headerSize >= 0x24 && pos + 32 <= infoEnd) {
+    if (!forceNoLinkInfo && (infoFlags & 0x01)) {
+      let basePath = "";
+      let commonSuffix = "";
+      if (headerSize >= 0x24 && pos + 36 <= infoEnd) {
         const uniOff = buf.readUInt32LE(pos + 28);
-        if (uniOff > 0) targetPath = readNullTerminated(buf, pos + uniOff, infoEnd, true);
+        const uniSuffixOff = buf.readUInt32LE(pos + 32);
+        if (uniOff > 0) basePath = readNullTerminated(buf, pos + uniOff, infoEnd, true);
+        if (uniSuffixOff > 0) commonSuffix = readNullTerminated(buf, pos + uniSuffixOff, infoEnd, true);
       }
-      if (!targetPath && pos + 20 <= infoEnd) {
+      if (!basePath && pos + 28 <= infoEnd) {
         const ansiOff = buf.readUInt32LE(pos + 16);
-        if (ansiOff > 0) targetPath = readNullTerminated(buf, pos + ansiOff, infoEnd, false);
+        const ansiSuffixOff = buf.readUInt32LE(pos + 24);
+        if (ansiOff > 0) basePath = readNullTerminated(buf, pos + ansiOff, infoEnd, false);
+        if (ansiSuffixOff > 0) commonSuffix = readNullTerminated(buf, pos + ansiSuffixOff, infoEnd, false);
+      }
+      if (basePath) {
+        linkInfoPath = commonSuffix
+          ? basePath.replace(/[\\/]+$/, "") + "\\" + commonSuffix.replace(/^[\\/]+/, "")
+          : basePath;
       }
     }
     pos = infoEnd;
@@ -67,23 +90,26 @@ function readLnkTargetInfo(buf) {
     }
     pos += byteLen;
   }
-  // Parse optional ExtraData blocks (e.g. EnvironmentVariableDataBlock 0xA0000001)
-  // when LinkInfo did not yield a local target path.
-  if (!targetPath) {
-    while (pos + 8 <= buf.length) {
-      const blockSize = buf.readUInt32LE(pos);
-      if (blockSize < 4 || pos + blockSize > buf.length) break;
-      const blockSig = buf.readUInt32LE(pos + 4);
-      if (blockSig === 0xa0000001 && blockSize >= 788) {
-        const uniEnv = readNullTerminated(buf, pos + 268, pos + 788, true);
-        const ansiEnv = readNullTerminated(buf, pos + 8, pos + 268, false);
-        targetPath = uniEnv || ansiEnv;
-        if (targetPath) break;
-      }
-      pos += blockSize;
+  // Always parse ExtraData blocks (e.g. EnvironmentVariableDataBlock 0xA0000001)
+  // so conflicting HasExpString / env targets cannot bypass LinkInfo validation.
+  let expTargetPath = "";
+  while (pos + 8 <= buf.length) {
+    const blockSize = buf.readUInt32LE(pos);
+    if (blockSize < 4 || pos + blockSize > buf.length) break;
+    const blockSig = buf.readUInt32LE(pos + 4);
+    if (blockSig === 0xa0000001 && blockSize >= 788) {
+      const uniEnv = readNullTerminated(buf, pos + 268, pos + 788, true);
+      const ansiEnv = readNullTerminated(buf, pos + 8, pos + 268, false);
+      expTargetPath = uniEnv || ansiEnv;
     }
+    pos += blockSize;
   }
-  return { targetPath, args };
+  const hasConflict =
+    Boolean(linkInfoPath && expTargetPath) &&
+    path.win32.normalize(expandWinEnvVars(linkInfoPath)).toLowerCase() !==
+      path.win32.normalize(expandWinEnvVars(expTargetPath)).toLowerCase();
+  const targetPath = hasExpString && expTargetPath ? expTargetPath : linkInfoPath || expTargetPath;
+  return { targetPath, args, hasExpString, hasConflict, expTargetPath, linkInfoPath };
 }
 
 function findActiveWindow(windows) {
@@ -615,8 +641,15 @@ function runWinHelperOneShot(payload, { spawnImpl = spawn, signal } = {}) {
       signal.addEventListener("abort", onAbort, { once: true });
     }
     child.on("error", (err) => finish(err));
-    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
-    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.stdout.setEncoding("utf8").on("data", (d) => {
+      stdout += d;
+      if (stdout.length > 512 * 1024) {
+        finish(Error("Window manager helper output exceeded 512 KB limit."));
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (d) => {
+      if (stderr.length < 16 * 1024) stderr += d;
+    });
     child.on("close", (code) => {
       if (code !== 0) {
         return finish(
@@ -914,7 +947,7 @@ function isPathInsideRoots(realPath, roots) {
 }
 
 const DANGEROUS_LNK_ARGS_RE =
-  /(?:^|\s)(?:cmd|powershell|pwsh|mshta|wscript|cscript|rundll32|regsvr32)(?:\.exe)?(?:\s|$)|(?:\s|^)(?:-enc|-encodedcommand|\/c\s+|\/k\s+)/i;
+  /(?:^|[\s"'\\/])(?:cmd|powershell|powershell_ise|pwsh|wsl|conhost|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec|schtasks|psexec|bash|sh|zsh|python3?|node)(?:\.exe)?(?:[\s"']|$)|(?:^|\s)(?:-(?:e|ec|en|enc|encodedcommand|ep|executionpolicy|c|command|file|w(?:indowstyle)?)\b|\/(?:c|k|r)(?:\s|"|'|$))/i;
 
 function launchSafeShortcut(
   lnkPath,
@@ -950,9 +983,41 @@ function launchSafeShortcut(
       { policyBlocked: true },
     );
   }
-  const targetExe = path.win32.basename(info.targetPath);
+  if (info.hasConflict) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": conflicting LinkInfo and EnvironmentVariableDataBlock targets.`),
+      { policyBlocked: true },
+    );
+  }
+  const expandedTarget = expandWinEnvVars(info.targetPath).trim();
+  if (/%[^%]+%/.test(expandedTarget)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": unresolved environment variable in target path.`),
+      { policyBlocked: true },
+    );
+  }
+  const normalizedTarget = path.win32.normalize(expandedTarget);
+  const targetExeRaw = path.win32.basename(normalizedTarget);
+  // Reject trailing dots/spaces (Windows alias tricks) and 8.3 short names (e.g. POWERS~1.EXE)
+  if (!targetExeRaw || /[. ]$/.test(targetExeRaw) || /~\d+(?:\.|$)/i.test(targetExeRaw)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": unsafe executable filename "${targetExeRaw}".`),
+      { policyBlocked: true },
+    );
+  }
+  if (!/\.exe$/i.test(targetExeRaw)) {
+    throw Object.assign(
+      Error(`Refused shortcut "${base}": only direct .exe targets are permitted (got "${targetExeRaw}").`),
+      { policyBlocked: true },
+    );
+  }
+  const targetExe = targetExeRaw;
   const targetStem = targetExe.replace(/\.exe$/i, "");
-  if (DANGEROUS_APPS_RE.test(targetExe) || DANGEROUS_APPS_RE.test(targetStem)) {
+  if (
+    DANGEROUS_APPS_RE.test(targetExe) ||
+    DANGEROUS_APPS_RE.test(targetStem) ||
+    /^(?:powershell_ise|wsl|conhost|certutil|bitsadmin|msiexec|schtasks|psexec|python3?|node|explorer)$/i.test(targetStem)
+  ) {
     throw Object.assign(
       Error(`Refused shortcut "${base}" pointing to restricted executable "${targetExe}".`),
       { policyBlocked: true },
@@ -978,8 +1043,34 @@ function launchSafeShortcut(
       });
     }
   }
+  // Launch verified target directly when it exists without args to eliminate .lnk TOCTOU;
+  // fall back to explorer.exe only when args are present (tokenized args are not re-parsed by shell).
+  if (!info.args && fs.existsSync(normalizedTarget)) {
+    let targetReal = normalizedTarget;
+    try {
+      targetReal = fs.realpathSync(normalizedTarget);
+      if (!fs.statSync(targetReal).isFile()) {
+        throw Object.assign(Error(`Refused shortcut "${base}": target is not a regular file.`), {
+          policyBlocked: true,
+        });
+      }
+    } catch (err) {
+      if (err?.policyBlocked) throw err;
+    }
+    const child = spawnImpl(targetReal, [], {
+      shell: false,
+      detached: true,
+      windowsHide: false,
+      stdio: "ignore",
+    });
+    child.unref?.();
+    return;
+  }
   const { SystemRoot = "C:\\Windows" } = process.env;
-  const explorer = path.join(SystemRoot, "explorer.exe");
+  if (!/^[a-z]:[\\/]/i.test(SystemRoot)) {
+    throw Object.assign(Error("Refused shortcut launch: invalid SystemRoot."), { policyBlocked: true });
+  }
+  const explorer = path.win32.join(SystemRoot, "explorer.exe");
   const child = spawnImpl(explorer, [real], {
     shell: false,
     detached: true,
@@ -1021,12 +1112,15 @@ function createWindowsManager({
     const raw = await rawList(signal);
     const active = findActiveWindow(raw);
     if (!active) return null;
+    const { isSensitiveWindow } = require("./policy");
+    const sensitive = isSensitiveWindow(active);
     return {
       pid: Number.isInteger(active.pid) ? active.pid : null,
       hwnd: Number.isFinite(active.hwnd) ? active.hwnd : null,
       process: active.process || "unknown",
       title: redactWindowTitle(active.title),
       isActive: true,
+      ...(sensitive ? { sensitive: true } : {}),
     };
   }
 

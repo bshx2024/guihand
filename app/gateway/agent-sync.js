@@ -48,8 +48,7 @@ function ensureBackup(pathsMap, stateDir) {
 }
 
 function writeSafeFile(filePath, content) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+  writePrivateFileAtomic(filePath, content);
 }
 
 function readJsonOrEmpty(filePath) {

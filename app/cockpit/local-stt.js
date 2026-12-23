@@ -18,15 +18,26 @@ except Exception as exc:
     sys.stdout.flush()
     sys.exit(2)
 
+MAX_AUDIO_SAMPLES = 16000 * 60  # Cap decoded audio at 60 seconds (prevent decompression bomb)
+
 def decode_mono_16k(audio_path):
     with av.open(audio_path) as container:
         resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
         chunks = []
+        total = 0
         for frame in container.decode(audio=0):
             for out_frame in resampler.resample(frame):
-                chunks.append(out_frame.to_ndarray().reshape(-1))
+                arr = out_frame.to_ndarray().reshape(-1)
+                total += arr.size
+                if total > MAX_AUDIO_SAMPLES:
+                    raise ValueError("Audio duration exceeds 60s limit")
+                chunks.append(arr)
         for out_frame in resampler.resample(None):
-            chunks.append(out_frame.to_ndarray().reshape(-1))
+            arr = out_frame.to_ndarray().reshape(-1)
+            total += arr.size
+            if total > MAX_AUDIO_SAMPLES:
+                raise ValueError("Audio duration exceeds 60s limit")
+            chunks.append(arr)
     if not chunks:
         return np.zeros((0,), dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32, copy=False)
@@ -154,7 +165,10 @@ if not os.path.isfile(model_path) or not os.path.isfile(tokens_path):
     sys.stdout.flush()
     sys.exit(2)
 
-threads = max(1, min(8, int(os.environ.get("GUIHAND_SENSEVOICE_THREADS", "4"))))
+try:
+    threads = max(1, min(8, int(os.environ.get("GUIHAND_SENSEVOICE_THREADS", "4"))))
+except Exception:
+    threads = 4
 recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
     model=model_path,
     tokens=tokens_path,
@@ -165,15 +179,26 @@ recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
 sys.stdout.write(json.dumps({"ready": True, "backend": "local-sensevoice", "model": os.path.basename(model_path)}) + "\n")
 sys.stdout.flush()
 
+MAX_AUDIO_SAMPLES = 16000 * 60  # Cap decoded audio at 60 seconds (prevent decompression bomb)
+
 def decode_mono_16k(audio_path):
     with av.open(audio_path) as container:
         resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
         chunks = []
+        total = 0
         for frame in container.decode(audio=0):
             for out_frame in resampler.resample(frame):
-                chunks.append(out_frame.to_ndarray().reshape(-1))
+                arr = out_frame.to_ndarray().reshape(-1)
+                total += arr.size
+                if total > MAX_AUDIO_SAMPLES:
+                    raise ValueError("Audio duration exceeds 60s limit")
+                chunks.append(arr)
         for out_frame in resampler.resample(None):
-            chunks.append(out_frame.to_ndarray().reshape(-1))
+            arr = out_frame.to_ndarray().reshape(-1)
+            total += arr.size
+            if total > MAX_AUDIO_SAMPLES:
+                raise ValueError("Audio duration exceeds 60s limit")
+            chunks.append(arr)
     if not chunks:
         return np.zeros((0,), dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32, copy=False)
@@ -382,6 +407,13 @@ function createLocalStt({
       });
       child.stdout.setEncoding("utf8").on("data", (chunk) => {
         state.buffer += chunk;
+        if (state.buffer.length > 1024 * 1024) {
+          failAll(Error("Local STT daemon output exceeded 1 MB limit."));
+          try {
+            child.kill();
+          } catch {}
+          return;
+        }
         let nl;
         while ((nl = state.buffer.indexOf("\n")) >= 0) {
           const line = state.buffer.slice(0, nl).trim();

@@ -205,10 +205,17 @@ function createRunner({
       }
       if (a === "press") await send("press", s.text, signal);
       if (a === "paste") {
-        await check();
-        if (typeof driver.setClipboard === "function") {
-          await driver.setClipboard(s.text);
+        if (typeof driver.setClipboard !== "function") {
+          throw Error(
+            `Paste is not supported on ${platform} without clipboard write access (refused sending Ctrl+V/Cmd+V to prevent leaking stale clipboard content).`,
+          );
         }
+        await verify(step, "paste");
+        await check();
+        if (windows && (!keyTarget || driver.active() !== keyTarget)) {
+          throw Error("Paused · The target changed. Ask again.");
+        }
+        await driver.setClipboard(s.text);
         await send(
           "press",
           platform === "darwin" ? "primary+v" : "ctrl+v",

@@ -304,6 +304,12 @@ function createBrowserBridge({
             "reload the GuiHand extension in chrome://extensions, and keep Chrome open.",
         );
       }
+      // Never silently downgrade to HTTP/WS on authentication failures (possible pipe squatter).
+      if (/auth|hmac|challenge|proof|secret|mismatch|invalid/i.test(error?.message || "")) {
+        throw Error(
+          `GuiHand native IPC authentication failed (${error.message}). Refused downgrade to WebSocket fallback.`,
+        );
+      }
       return null;
     }
   }
@@ -380,6 +386,7 @@ function createBrowserBridge({
     try {
       response = await fetchImpl(`${activeRoot}${pathName}`, {
         ...authed,
+        redirect: "error",
         signal: createBridgeSignal(signal, timeoutMs),
       });
     } catch (firstError) {
@@ -388,6 +395,7 @@ function createBrowserBridge({
           await ensureEmbeddedServer();
           response = await fetchImpl(`${activeRoot}${pathName}`, {
             ...authed,
+            redirect: "error",
             signal: createBridgeSignal(signal, timeoutMs),
           });
         } catch (retryError) {

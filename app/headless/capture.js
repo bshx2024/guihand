@@ -453,8 +453,8 @@ function shot(kind, r, targetBounds, masks) {
     : `[System.Windows.Forms.Screen]::PrimaryScreen.Bounds`;
   const head = `$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-Add-Type -Namespace Sky -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
-[void][Sky.Dpi]::SetProcessDPIAware()
+Add-Type -Namespace Sky -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+try { [void][Sky.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { [void][Sky.Dpi]::SetProcessDPIAware() }
 $s=${screenExpr}
 $o=New-Object System.IO.MemoryStream
 `;

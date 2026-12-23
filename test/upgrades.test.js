@@ -649,11 +649,12 @@ test("dryRun previews hit UIA controls, window resolution, and policy risks with
     windowsManager: {
       list: async ({ query }) => ({
         windows:
-          query === "Notepad"
+          !query || query === "Notepad"
             ? [
                 {
                   process: "notepad",
                   title: "Untitled - Notepad",
+                  isActive: true,
                   monitor: { x: 0, y: 0, width: 1000, height: 1000 },
                 },
               ]

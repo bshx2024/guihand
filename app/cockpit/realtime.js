@@ -505,6 +505,7 @@ function createRealtimeSession({
     }
 
     let args = {};
+    let preflightError = null;
     try {
       args =
         typeof rawArgs === "string"
@@ -515,7 +516,16 @@ function createRealtimeSession({
             ? rawArgs
             : {};
     } catch {
-      args = {};
+      preflightError = Error("Invalid JSON arguments for tool call; aborted (fail-closed).");
+    }
+    const ALLOWED_REALTIME_TOOLS = new Set(
+      REALTIME_TOOLS.map((t) => t.name),
+    );
+    if (!preflightError && !ALLOWED_REALTIME_TOOLS.has(toolName)) {
+      preflightError = Error(`Tool "${toolName}" is not allowed in Realtime session.`);
+    }
+    if (!preflightError && activeToolControllers.size >= 8) {
+      preflightError = Error("Too many concurrent tool calls in Realtime session.");
     }
 
     const t0 = Date.now();
@@ -529,6 +539,7 @@ function createRealtimeSession({
     });
 
     try {
+      if (preflightError) throw preflightError;
       await ensureMcp();
       await previewAimOverlay(toolName, args, signal);
       if (signal.aborted || heardStop) {
@@ -541,7 +552,11 @@ function createRealtimeSession({
         } catch {}
       }
       const isUntrustedTool =
-        toolName === "browser_read" || toolName === "desktop_controls";
+        toolName === "browser_read" ||
+        toolName === "desktop_controls" ||
+        toolName === "desktop_windows" ||
+        toolName === "desktop_act" ||
+        toolName === "browser_act";
       const summary = summarizeToolResult(res, { untrusted: isUntrustedTool });
       if (!res?.isError && toolName === "desktop_controls" && lastSnapshotMeta?.uiaStatus) {
         summary.uiaStatus = lastSnapshotMeta.uiaStatus;

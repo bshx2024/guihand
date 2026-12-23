@@ -158,7 +158,7 @@ const APIVALE_RECOMMENDED_MODELS = new Set([
 
 const panelLang = atom<Lang>('gateway_panel_lang', detectDefaultLang())
 const gatewayState = atom<GatewayViewState | null>(null)
-const apiKeyDraft = atom('gateway_api_key_draft', '')
+const apiKeyDraft = atom('')
 const customModelDraft = atom('gateway_custom_model_draft', '')
 const customOpenaiDraft = atom('gateway_custom_openai_draft', '')
 const customAnthropicDraft = atom('gateway_custom_anthropic_draft', '')

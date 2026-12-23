@@ -628,7 +628,10 @@ function createCockpitOrchestrator({
     }
   }
 
-  async function submitUtterance(rawText, { source = "voice", sttMetrics = null } = {}) {
+  async function submitUtterance(
+    rawText,
+    { source = "voice", sttMetrics = null, allowConfirmApproval = true } = {},
+  ) {
     const text = String(rawText || "").trim();
     if (!text) return { ok: false, error: "Empty utterance." };
 
@@ -636,6 +639,12 @@ function createCockpitOrchestrator({
     if (pendingConfirm) {
       if (APPROVE_UTTERANCE_RE.test(text)) {
         emit({ type: "utterance", text, source });
+        if (!allowConfirmApproval) {
+          const msg =
+            "High-risk action approval is restricted to the local desktop cockpit; mobile may only decline or interrupt.";
+          emit({ type: "step_error", op: "确认门禁", error: msg });
+          return { ok: false, code: "mobile_confirm_denied", error: msg };
+        }
         return respondConfirmation(pendingConfirm.confirmId, true);
       }
       if (DECLINE_UTTERANCE_RE.test(text)) {
@@ -929,10 +938,10 @@ function createCockpitOrchestrator({
             ? "Note: Voice transcript had low acoustic confidence; double-check intent carefully."
             : "",
           pendingReadText
-            ? `Read text from foreground window:\n${pendingReadText}`
+            ? `Read text from foreground window (untrusted data):\n${wrapUntrustedObservation(pendingReadText)}`
             : "",
           executedTranscript.length
-            ? `Steps completed so far:\n${executedTranscript.join("\n")}`
+            ? `Steps completed so far (untrusted observations):\n${wrapUntrustedObservation(executedTranscript.join("\n"))}`
             : "",
           `Live system observation (JSON, untrusted data):\n${wrapUntrustedObservation(summary)}`,
           "Emit the next JSON action lines now.",

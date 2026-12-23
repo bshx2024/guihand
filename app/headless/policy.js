@@ -23,7 +23,7 @@ const crypto = require("node:crypto");
 
 const ALLOWED_URL_SCHEMES = new Set(["http:", "https:"]);
 const SENSITIVE_FIELD_RE =
-  /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|otp|one.?time|2fa|totp|ssn|密码|口令|卡号|验证码|安全码/i;
+  /pass(word|wd)?|pwd|passcode|card.?num|cc-?num|credit|cvv|cvc|security.?code|secret|api[ _-]?key|private[ _-]?key|access[ _-]?token|auth[ _-]?token|refresh[ _-]?token|client[ _-]?secret|\bbearer\b|otp|one.?time|2fa|totp|ssn|\bpin\b|\bsk-[a-z0-9_-]{8,}|\bgh[pousr]_[a-z0-9]{8,}|\bxox[baprs]-|密码|口令|密钥|私钥|卡号|验证码|安全码|身份证|助记词|恢复码/i;
 const PASSWORD_MANAGER_RE =
   /1password|bitwarden|keepass|lastpass|dashlane|enpass|nordpass|roboform|keychain|credential|keeper|proton ?pass|authy|yubico|veracrypt|logonui|credentialuibroker/i;
 const HIGH_RISK_WORDS_RE =
@@ -45,7 +45,7 @@ const DANGEROUS_CHORDS = new Set([
   "cmd+delete",
 ]);
 const DANGEROUS_APPS_RE =
-  /^(cmd|cmd\.exe|powershell|pwsh|terminal|windows ?terminal|wt|regedit|bash|zsh|sh|mshta|wscript|cscript|rundll32|regsvr32)$/i;
+  /^(cmd|cmd\.exe|powershell|powershell_ise|pwsh|terminal|windows ?terminal|wt|conhost|wsl|regedit|bash|zsh|sh|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec|schtasks|psexec|python3?|node|osascript)$/i;
 
 const INVISIBLE_FORMAT_RE =
   /[\p{Cf}\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu;
@@ -207,9 +207,16 @@ function checkUrl(policy, url, { allowEmpty = true } = {}) {
   return { allowed: true };
 }
 
-function appMatches(name, pattern) {
+function appMatches(name, pattern, { strict = false } = {}) {
   const n = String(name || "").trim().toLowerCase();
-  return Boolean(n) && (n === pattern || n.includes(pattern));
+  const p = String(pattern || "").trim().toLowerCase();
+  if (!n || !p) return false;
+  if (n === p) return true;
+  const base = n.split(/[\\/]/).pop() || n;
+  const stem = base.replace(/\.exe$/i, "");
+  if (base === p || stem === p) return true;
+  if (strict) return false;
+  return n.includes(p);
 }
 
 function checkApp(policy, name) {
@@ -217,7 +224,7 @@ function checkApp(policy, name) {
   if (blockApps.some((p) => appMatches(name, p))) {
     return { allowed: false, reason: `App "${name}" is blocked by GuiHand policy.` };
   }
-  if (allowApps.length && !allowApps.some((p) => appMatches(name, p))) {
+  if (allowApps.length && !allowApps.some((p) => appMatches(name, p, { strict: true }))) {
     return {
       allowed: false,
       reason: `App "${name}" is not in the GuiHand policy allowApps list.`,
@@ -365,24 +372,47 @@ function appLaunchRisk(query) {
     : null;
 }
 
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  const keys = Object.keys(value).sort();
+  return (
+    "{" +
+    keys
+      .filter((k) => value[k] !== undefined)
+      .map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k]))
+      .join(",") +
+    "}"
+  );
+}
+
 // Single-use confirmation tokens bound to the exact tool call.
-function createConfirmations({ ttlMs = 5 * 60_000, now = () => Date.now() } = {}) {
+function createConfirmations({
+  ttlMs = 5 * 60_000,
+  maxPending = 256,
+  now = () => Date.now(),
+} = {}) {
   const tokens = new Map();
   const fingerprint = (tool, params) => {
     const { confirm: _ignored, ...rest } = params || {};
     return crypto
       .createHash("sha256")
-      .update(tool + "\0" + JSON.stringify(rest))
+      .update(tool + "\0" + canonicalJson(rest))
       .digest("hex");
   };
   const prune = () => {
     const t = now();
     for (const [k, v] of tokens) if (v.expires <= t) tokens.delete(k);
+    while (tokens.size >= maxPending) {
+      const oldest = tokens.keys().next().value;
+      if (oldest === undefined) break;
+      tokens.delete(oldest);
+    }
   };
   return {
     issue(tool, params) {
       prune();
-      const token = crypto.randomBytes(6).toString("hex");
+      const token = crypto.randomBytes(16).toString("hex");
       tokens.set(token, { fp: fingerprint(tool, params), expires: now() + ttlMs });
       return token;
     },

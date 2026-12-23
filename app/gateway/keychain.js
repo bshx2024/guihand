@@ -333,24 +333,40 @@ function createSecretStore({
     return fallback;
   }
 
+  let lastBackend = nativeStore.backend;
   return {
     get backend() {
-      return nativeStore.backend;
+      return lastBackend;
     },
     get(account) {
+      let nativeOk = false;
       try {
         const val = nativeStore.get(account);
-        if (val !== null && val !== undefined) return val;
-      } catch {}
-      return fallback.get(account);
+        nativeOk = true;
+        if (val !== null && val !== undefined) {
+          lastBackend = nativeStore.backend;
+          return val;
+        }
+      } catch {
+        nativeOk = false;
+      }
+      // Only fall back to file store when OS keychain itself errored/unavailable,
+      // never resurrect a key that was explicitly deleted from the keychain.
+      if (!nativeOk) {
+        lastBackend = fallback.backend;
+        return fallback.get(account);
+      }
+      return null;
     },
     set(account, secret) {
       try {
         nativeStore.set(account, secret);
+        lastBackend = nativeStore.backend;
         // Ensure no stale plaintext copy remains in fallback file
         fallback.delete(account);
         return true;
       } catch {
+        lastBackend = fallback.backend;
         return fallback.set(account, secret);
       }
     },

@@ -329,7 +329,7 @@ function openCockpitWindow(
       [`--app=${launchUrl}`, "--window-size=420,660"],
       { detached: true, stdio: "ignore", shell: false },
     );
-    child.on("error", () => {});
+    child.on("error", () => { });
     child.unref?.();
     return { mode: "app-window", binary: chromium };
   }
@@ -344,7 +344,7 @@ function openCockpitWindow(
     stdio: "ignore",
     shell: false,
   });
-  child.on("error", () => {});
+  child.on("error", () => { });
   child.unref?.();
   return { mode: "default-browser", binary: opener };
 }
@@ -427,8 +427,8 @@ function createCockpitServer({
     desktopOverlay !== undefined
       ? desktopOverlay
       : createDesktopOverlay({
-          onEvent: (ev) => broadcast(ev),
-        });
+        onEvent: (ev) => broadcast(ev),
+      });
 
   function broadcast(event) {
     const json = JSON.stringify(event);
@@ -462,13 +462,13 @@ function createCockpitServer({
     realtimeSession !== undefined
       ? realtimeSession
       : createRealtimeSession({
-          mcpServer,
-          desktopOverlay: activeOverlay,
-          browserBridge: activeBridge,
-          getGatewayConfig,
-          WebSocketImpl,
-          onEvent: (ev) => broadcast(ev),
-        });
+        mcpServer,
+        desktopOverlay: activeOverlay,
+        browserBridge: activeBridge,
+        getGatewayConfig,
+        WebSocketImpl,
+        onEvent: (ev) => broadcast(ev),
+      });
 
   function issueTicket(store, ttl, byteLen = 24) {
     const now = Date.now();
@@ -685,7 +685,7 @@ function createCockpitServer({
       if (sseRes.__role === "mobile") {
         try {
           sseRes.end();
-        } catch {}
+        } catch { }
         sseClients.delete(sseRes);
       }
     }
@@ -746,6 +746,7 @@ function createCockpitServer({
 
     // 1B. Mobile LAN short-URL single-use ticket (/m/<ticket>)
     if (isLan && req.method === "GET" && pathname.startsWith("/m/")) {
+      pruneSessions();
       const ticket = pathname.slice(3).trim();
       if (activeMobileSid && sessions.has(activeMobileSid)) {
         return sendJson(res, 403, {
@@ -1080,8 +1081,14 @@ function createCockpitServer({
               ? "text"
               : "voice";
         const sttMetrics = source === "voice" ? consumeSttMetrics(sess.sid, text) : null;
+        const allowConfirmApproval =
+          (!isLan && sess.role !== "mobile") || allowMobileConfirm;
         if (body?.wait === true) {
-          const resData = await orchestrator.submitUtterance(text, { source, sttMetrics });
+          const resData = await orchestrator.submitUtterance(text, {
+            source,
+            sttMetrics,
+            allowConfirmApproval,
+          });
           return sendJson(res, 200, {
             ok: Boolean(resData?.ok),
             ...(resData?.runId !== undefined ? { runId: resData.runId } : {}),
@@ -1091,11 +1098,18 @@ function createCockpitServer({
             ...(resData?.interrupted ? { interrupted: true } : {}),
             ...(Array.isArray(resData?.steps) ? { steps: resData.steps } : {}),
             ...(!resData?.ok && !resData?.interrupted
-              ? { error: "Utterance execution failed." }
+              ? {
+                  error:
+                    resData?.code === "mobile_confirm_denied"
+                      ? "High-risk action approval is restricted to the local desktop cockpit; mobile may only decline or interrupt."
+                      : "Utterance execution failed.",
+                }
               : {}),
           });
         }
-        orchestrator.submitUtterance(text, { source, sttMetrics }).catch(() => {});
+        orchestrator
+          .submitUtterance(text, { source, sttMetrics, allowConfirmApproval })
+          .catch(() => { });
         return sendJson(res, 202, { ok: true, accepted: true });
       }
 
@@ -1122,13 +1136,13 @@ function createCockpitServer({
         }
         const out = activeRealtime?.connected
           ? activeRealtime.respondConfirmation(
-              body?.confirmId,
-              approved,
-            )
+            body?.confirmId,
+            approved,
+          )
           : orchestrator.respondConfirmation(
-              body?.confirmId,
-              approved,
-            );
+            body?.confirmId,
+            approved,
+          );
         return sendJson(res, out.ok ? 200 : 400, out);
       }
     }
@@ -1203,6 +1217,13 @@ function createCockpitServer({
       socket,
       head,
       (rawMsg) => {
+        pruneSessions();
+        const liveSess = sessions.get(sess.sid);
+        if (!liveSess) {
+          client.close();
+          return;
+        }
+        liveSess.lastSeenAt = Date.now();
         let msg;
         try {
           msg = JSON.parse(rawMsg);
@@ -1218,8 +1239,13 @@ function createCockpitServer({
           }
           orchestrator.bargeIn(String(msg.reason || "Voice barge-in"));
         } else if (msg.type === "utterance" && typeof msg.text === "string") {
-          if (activeRealtime?.connected) {
+          if (activeRealtime?.connected && sess.role === "desktop" && !isLan) {
             activeRealtime.sendText(msg.text);
+          } else if (activeRealtime?.connected) {
+            client.sendJson({
+              type: "error",
+              error: "Mobile sessions cannot inject turns into an active desktop Realtime session.",
+            });
           } else {
             const source =
               sess.role === "mobile"
@@ -1228,7 +1254,11 @@ function createCockpitServer({
                   ? "text"
                   : "voice";
             const sttMetrics = source === "voice" ? consumeSttMetrics(sess.sid, msg.text) : null;
-            orchestrator.submitUtterance(msg.text, { source, sttMetrics }).catch(() => {});
+            const allowConfirmApproval =
+              (!isLan && sess.role !== "mobile") || allowMobileConfirm;
+            orchestrator
+              .submitUtterance(msg.text, { source, sttMetrics, allowConfirmApproval })
+              .catch(() => { });
           }
         } else if (msg.type === "confirm") {
           const approved = Boolean(msg.approved);
@@ -1351,7 +1381,7 @@ function createCockpitServer({
     for (const sseRes of sseClients) {
       try {
         sseRes.end();
-      } catch {}
+      } catch { }
     }
     sseClients.clear();
     await activeRealtime?.close?.();

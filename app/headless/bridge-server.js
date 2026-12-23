@@ -619,8 +619,19 @@ function createBridgeServer({
         pendingWsCount = Math.max(0, pendingWsCount - 1);
       }
     };
-    // The socket is untrusted until it sends {type:"hello", token} with the
-    // pairing token. Until then it can neither receive actions nor resolve them.
+    // Protocol v2 mutual HMAC-SHA256 challenge-response: the server proves
+    // knowledge of the pairing token before the client ever trusts it, and the
+    // static token never crosses the wire.
+    const serverNonce = crypto.randomBytes(32).toString("hex");
+    const wsHmac = (secret, label, sNonce, cNonce) =>
+      crypto
+        .createHmac("sha256", String(secret))
+        .update(`${label}|${sNonce}|${cNonce}`)
+        .digest("hex");
+    const safeEqualHex = (a, b) => {
+      if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+      return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+    };
     const authTimer = setTimeout(() => {
       if (!authed && clientRef) clientRef.close();
     }, WS_AUTH_TIMEOUT_MS);
@@ -637,21 +648,40 @@ function createBridgeServer({
         if (!payload || typeof payload !== "object") return;
         if (!authed) {
           if (
-            payload.type === "hello" &&
-            tokensEqual(getBridgeToken(), payload.token)
+            payload.type === "auth" &&
+            payload.v === 2 &&
+            typeof payload.nonce === "string" &&
+            payload.nonce.length >= 32
           ) {
-            authed = true;
-            clientRef.setAuthed();
-            releasePendingSlot();
-            clearTimeout(authTimer);
-            clients.add(clientRef);
-            clientRef.sendJson({ type: "auth_ok" });
-          } else {
-            clearTimeout(authTimer);
-            clientRef.sendJson({ type: "auth_error", error: "Invalid pairing token." });
-            clientRef.close();
-            return;
+            const secret = getBridgeToken();
+            const expected = wsHmac(secret, "guihand-ws-client", serverNonce, payload.nonce);
+            if (safeEqualHex(expected, payload.proof)) {
+              authed = true;
+              clientRef.setAuthed();
+              releasePendingSlot();
+              clearTimeout(authTimer);
+              clients.add(clientRef);
+              clientRef.role = payload.role || "unknown";
+              if (clientRef.role === "background" || !primaryClient) {
+                primaryClient = clientRef;
+              }
+              clientRef.sendJson({
+                type: "auth_ok",
+                v: 2,
+                proof: wsHmac(secret, "guihand-ws-server", serverNonce, payload.nonce),
+              });
+              notifyExtensionConnected();
+              return;
+            }
           }
+          clearTimeout(authTimer);
+          const msg =
+            payload.type === "hello" && payload.token !== undefined
+              ? "Protocol v2 mutual HMAC authentication required; update or reload the GuiHand extension."
+              : "Invalid pairing token or authentication proof.";
+          clientRef.sendJson({ type: "auth_error", v: 2, error: msg });
+          clientRef.close();
+          return;
         }
         if (payload.type === "ping") {
           clientRef.sendJson({ type: "pong" });
@@ -692,6 +722,7 @@ function createBridgeServer({
         }
       },
     });
+    clientRef.sendJson({ type: "challenge", v: 2, nonce: serverNonce });
   });
 
   function start() {

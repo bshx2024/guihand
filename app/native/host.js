@@ -19,6 +19,8 @@ const {
 } = require("./protocol");
 
 const DEFAULT_ACTION_TIMEOUT_MS = 180000;
+const MAX_PENDING_IPC_REQUESTS = 32;
+const MAX_STDIO_FRAME_BYTES = 24 * 1024 * 1024;
 const LISTEN_RETRY_MS = 5000;
 
 function runNativeHost({
@@ -75,10 +77,13 @@ function runNativeHost({
       if (typeof msg.action !== "string" || !msg.action) {
         throw Error("Missing action.");
       }
+      if (pending.size >= MAX_PENDING_IPC_REQUESTS) {
+        throw Error("Too many concurrent browser requests; retry shortly.");
+      }
       const id = `h${++seq}`;
       const timeoutMs = Math.min(
         Math.max(Number(msg.timeoutMs) || DEFAULT_ACTION_TIMEOUT_MS, 1000),
-        600000,
+        180000,
       );
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -136,7 +141,7 @@ function runNativeHost({
       return;
     }
     if (msg.type === "hello") reportStatus();
-  });
+  }, { maxBytes: MAX_STDIO_FRAME_BYTES });
 
   async function shutdown() {
     if (closed) return;

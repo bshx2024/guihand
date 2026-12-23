@@ -46,7 +46,7 @@
     "mcp": "node bin/guihand.js",
     "cockpit": "node bin/guihand.js --cockpit",
     "cockpit:lan": "node bin/guihand.js --cockpit --lan",
-    "test": "node --test test/headless-mcp.test.js test/native.test.js test/policy.test.js test/upgrades.test.js test/cockpit.test.js"
+    "test": "node --test test/headless-mcp.test.js test/native.test.js test/policy.test.js test/upgrades.test.js test/cockpit.test.js test/security-regression.test.js"
   },
   "dependencies": {
     "koffi": "^3.5.1"

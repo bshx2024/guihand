@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { NATIVE_HOST_NAME, EXTENSION_ID, loadOrCreateIpcId } = require("./protocol");
+const { hardenWindowsAcl, ensurePrivateDir } = require("../headless/fs-security");
 
 const HOST_SCRIPT = path.join(__dirname, "host.js");
 const ID_RE = /^[a-p]{32}$/;
@@ -54,7 +55,11 @@ function buildManifest(launcherPath, extensionIds) {
 }
 
 function escapeCmdValue(value) {
-  return String(value).replace(/%/g, "%%").replace(/"/g, "");
+  const s = String(value);
+  if (/[\r\n\0&|<>^!]/.test(s)) {
+    throw Error(`Unsafe shell metacharacter in Windows launcher path: ${s}`);
+  }
+  return s.replace(/%/g, "%%").replace(/"/g, "");
 }
 
 function escapeShSingleQuote(value) {
@@ -67,7 +72,7 @@ function windowsRegExe() {
 }
 
 function writeLauncher(dir, platform = process.platform) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensurePrivateDir(dir, { platform });
   if (platform === "win32") {
     const file = path.join(dir, "guihand-native-host.cmd");
     fs.writeFileSync(
@@ -75,6 +80,7 @@ function writeLauncher(dir, platform = process.platform) {
       `@echo off\r\n"${escapeCmdValue(process.execPath)}" "${escapeCmdValue(HOST_SCRIPT)}" %*\r\n`,
       "utf8",
     );
+    hardenWindowsAcl(file, { platform, isDir: false });
     return file;
   }
   const file = path.join(dir, "guihand-native-host.sh");

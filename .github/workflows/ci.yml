@@ -75,7 +75,7 @@ jobs:
               throw new Error(`Version mismatch: package=${pkg.version}, orca=${orca.version}, extension=${ext.version}`);
             }
             const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" }));
-            const forbidden = /(?:^|\/)(?:\.env(?:\.|$)|\.guihand\/|bridge-token$|gateway\.json$|policy\.json$|.*\.(?:pem|key|p12|pfx|crx|log)$)/i;
+            const forbidden = /(?:^|\/)(?:\.env(?:\.|$)|\.guihand\/|\.secrets\.json$|bridge-token$|ipc-id$|gateway\.json$|policy\.json$|cockpit-lan-tls\.json$|agent-configs-backup\.json$|.*\.(?:pem|key|p12|pfx|crx|log)$)/i;
             const bad = (packed[0]?.files || []).map((f) => f.path).filter((p) => forbidden.test(p));
             if (bad.length) {
               throw new Error("Forbidden files in npm tarball: " + bad.join(", "));

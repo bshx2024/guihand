@@ -939,17 +939,41 @@ test("embedded bridge server auto-starts on demand, reuses existing port, and ha
       /chrome:\/\/extensions\/.*Load unpacked/,
     );
 
-    // 4. Connect a real WebSocket simulating extension/background.js (including >100KB screenshot).
+    // 4. Connect a real WebSocket simulating extension/background.js v2 mutual HMAC handshake (including >100KB screenshot).
     const largePngB64 = Buffer.alloc(120_000, 0x61).toString("base64");
     const ws = new WebSocket(`ws://127.0.0.1:${freePort}`);
     let pongReceived = false;
+    const crypto = require("node:crypto");
+    const wsHmac = (secret, label, sNonce, cNonce) =>
+      crypto.createHmac("sha256", secret).update(`${label}|${sNonce}|${cNonce}`).digest("hex");
 
     await new Promise((resolve, reject) => {
-      ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({ type: "hello", role: "background", token: TEST_BRIDGE_TOKEN }));
-        ws.send(JSON.stringify({ type: "ping" }));
-        resolve();
-      });
+      let expectedServerProof = null;
+      const onMsg = (event) => {
+        const msg = JSON.parse(String(event.data));
+        if (msg.type === "challenge" && msg.v === 2) {
+          const cNonce = crypto.randomBytes(32).toString("hex");
+          expectedServerProof = wsHmac(TEST_BRIDGE_TOKEN, "guihand-ws-server", msg.nonce, cNonce);
+          ws.send(
+            JSON.stringify({
+              type: "auth",
+              v: 2,
+              role: "background",
+              nonce: cNonce,
+              proof: wsHmac(TEST_BRIDGE_TOKEN, "guihand-ws-client", msg.nonce, cNonce),
+            }),
+          );
+          return;
+        }
+        if (msg.type === "auth_ok") {
+          assert.equal(msg.v, 2);
+          assert.equal(msg.proof, expectedServerProof);
+          ws.send(JSON.stringify({ type: "ping" }));
+          ws.removeEventListener("message", onMsg);
+          resolve();
+        }
+      };
+      ws.addEventListener("message", onMsg);
       ws.addEventListener("error", reject);
     });
 
@@ -1064,7 +1088,7 @@ test("bridge rejects web origins, DNS rebinding, missing tokens, and unauthentic
     assert.equal(health.status, 200);
     assert.deepEqual(JSON.parse(health.body), { status: "ok" });
 
-    // WebSocket with a bad token is told so and closed; it never becomes a client.
+    // WebSocket with legacy plaintext hello is refused with auth_error; it never becomes a client.
     const ws = new WebSocket(`ws://127.0.0.1:${freePort}`);
     const outcome = await new Promise((resolve, reject) => {
       const msgs = [];
@@ -1075,7 +1099,7 @@ test("bridge rejects web origins, DNS rebinding, missing tokens, and unauthentic
       ws.addEventListener("close", () => resolve(msgs));
       ws.addEventListener("error", reject);
     });
-    assert.equal(outcome[0].type, "auth_error");
+    assert.ok(outcome.some((m) => m.type === "auth_error"));
     const status = await rawHttp(freePort, { path: "/api/status", headers: { Host: host, ...auth } });
     assert.equal(JSON.parse(status.body).connections.total, 0);
 
@@ -1725,13 +1749,29 @@ test("bridge clamps action timeouts and strips multiline stack traces from HTTP 
   const started = await srv.start();
   const ws = new WebSocket(`ws://127.0.0.1:${started.port}`);
   try {
+    const crypto = require("node:crypto");
+    const wsHmac = (secret, label, sNonce, cNonce) =>
+      crypto.createHmac("sha256", secret).update(`${label}|${sNonce}|${cNonce}`).digest("hex");
     await new Promise((resolve, reject) => {
-      ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({ type: "hello", role: "background", token: TEST_BRIDGE_TOKEN }));
-      });
+      let expectedServerProof = null;
       ws.addEventListener("message", (event) => {
         const msg = JSON.parse(String(event.data));
+        if (msg.type === "challenge" && msg.v === 2) {
+          const cNonce = crypto.randomBytes(32).toString("hex");
+          expectedServerProof = wsHmac(TEST_BRIDGE_TOKEN, "guihand-ws-server", msg.nonce, cNonce);
+          ws.send(
+            JSON.stringify({
+              type: "auth",
+              v: 2,
+              role: "background",
+              nonce: cNonce,
+              proof: wsHmac(TEST_BRIDGE_TOKEN, "guihand-ws-client", msg.nonce, cNonce),
+            }),
+          );
+          return;
+        }
         if (msg.type === "auth_ok") {
+          assert.equal(msg.proof, expectedServerProof);
           resolve();
           return;
         }

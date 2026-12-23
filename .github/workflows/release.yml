@@ -60,7 +60,7 @@ jobs:
               throw new Error(`Version mismatch: tag=${tag}, package=${pkg.version}, orca=${orca.version}, extension=${ext.version}`);
             }
             const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" }));
-            const forbidden = /(?:^|\/)(?:\.env(?:\.|$)|\.guihand\/|bridge-token$|gateway\.json$|policy\.json$|.*\.(?:pem|key|p12|pfx|crx|log)$)/i;
+            const forbidden = /(?:^|\/)(?:\.env(?:\.|$)|\.guihand\/|\.secrets\.json$|bridge-token$|ipc-id$|gateway\.json$|policy\.json$|cockpit-lan-tls\.json$|agent-configs-backup\.json$|.*\.(?:pem|key|p12|pfx|crx|log)$)/i;
             const bad = (packed[0]?.files || []).map((f) => f.path).filter((p) => forbidden.test(p));
             if (bad.length) {
               throw new Error("Forbidden files in npm tarball: " + bad.join(", "));
@@ -69,15 +69,16 @@ jobs:
             console.log(`Verified release ${tag} (${packed[0]?.files?.length || 0} npm files).`);
           '
 
-      - name: Package npm tarball, Chrome extension zip, and SHA256SUMS.txt
+      - name: Package npm tarball, Chrome extension zip, CycloneDX SBOM, and SHA256SUMS.txt
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p dist
           npm pack --pack-destination dist
+          npm sbom --omit=dev --sbom-format=cyclonedx > dist/sbom.cdx.json
           (cd extension && zip -r -X "../dist/guihand-extension-${RELEASE_TAG}.zip" . -x "*.DS_Store" -x "__MACOSX/*")
-          (cd dist && sha256sum "guihand-${RELEASE_VERSION}.tgz" "guihand-extension-${RELEASE_TAG}.zip" > SHA256SUMS.txt)
+          (cd dist && sha256sum "guihand-${RELEASE_VERSION}.tgz" "guihand-extension-${RELEASE_TAG}.zip" sbom.cdx.json > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Upload release artifacts
@@ -149,6 +150,7 @@ jobs:
           subject-path: |
             dist/guihand-extension-${{ needs.verify-and-build.outputs.tag }}.zip
             dist/guihand-${{ needs.verify-and-build.outputs.version }}.tgz
+            dist/sbom.cdx.json
             dist/SHA256SUMS.txt
 
       - name: Create GitHub Release with extension zip & SHA256SUMS.txt
@@ -166,12 +168,14 @@ jobs:
             gh release upload "$RELEASE_TAG" \
               "dist/guihand-extension-${RELEASE_TAG}.zip" \
               "dist/guihand-${RELEASE_VERSION}.tgz" \
+              "dist/sbom.cdx.json" \
               "dist/SHA256SUMS.txt" \
               --clobber
           else
             gh release create "$RELEASE_TAG" \
               "dist/guihand-extension-${RELEASE_TAG}.zip" \
               "dist/guihand-${RELEASE_VERSION}.tgz" \
+              "dist/sbom.cdx.json" \
               "dist/SHA256SUMS.txt" \
               --title "GuiHand ${RELEASE_TAG}" \
               --generate-notes \

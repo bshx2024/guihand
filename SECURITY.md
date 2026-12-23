@@ -61,6 +61,33 @@ GuiHand gives coding agents native desktop and Chrome automation capabilities on
 
 ---
 
+## Threat Model / 威胁模型
+
+### In Scope / 保护范围
+- **Local port squatting & DNS rebinding**: Native Messaging IPC uses Windows Named Pipe DACLs (`SYSTEM` + owner only) + randomized `ipc-id` + mutual HMAC-SHA256 authentication. Legacy WebSocket fallback (`v: 2`) uses mutual HMAC-SHA256 challenge-response, never sends static bearer tokens in plaintext, and refuses silent downgrade after Native Messaging has succeeded.
+- **Unintended / prompt-injected actions**: `policy.json` enforces domain/app allowlists & blocklists, `confirmMode: "strict"` disables LLM-visible tokens, `strictTaint` gates mutating actions after reading untrusted web/desktop/screenshot data, and cross-tab `uid` replay / `selector` overrides are blocked.
+- **Sensitive data leakage**: Screenshots mask password/API-key/OTP/seed-phrase regions (NFKC + invisible-char normalized) and fail closed when masking cannot complete; password managers are excluded; `audit.log` uses SHA-256 hash-chaining and redacts typed text, queries, and tokens.
+- **Mobile/LAN exposure**: Cockpit LAN remote is frozen by default (`GUIHAND_ALLOW_LAN=1` required); mobile sessions cannot approve high-risk actions via HTTP, WS, or voice utterances unless explicitly opted in.
+
+### Out of Scope / 非保护范围
+- **Same-user malware / compromised OS account**: GuiHand runs under your OS user session; malware with the same privileges can read `~/.guihand/`, hook input, or delete `audit.log` wholesale (hash-chaining detects silent tampering, not full file deletion). Run high-risk autonomous workflows inside a dedicated low-privilege account or VM.
+- **Public internet tunnels**: GuiHand is strictly local-first. **Do NOT** expose GuiHand (or any local GUI automation bridge) directly to the public internet via Tailscale Funnel / quick tunnels guarded only by a single Bearer Token.
+
+---
+
+## Incident Response & Security CLI / 应急响应与自检命令
+
+- `npx guihand --doctor` — checks secret backend (`win32-credman` / Keychain / `file-0600`), stale `bridge-token`, randomized `ipc-id`, `policy.json` posture, and `GUIHAND_ALLOW_LAN` flags.
+- `npx guihand --rotate-tokens` — rotates `bridge_token`, `ipc_secret`, and `ipc-id`, and removes legacy plaintext `bridge-token` files.
+- `npx guihand --revoke-all` — deletes all local bridge/IPC tokens, TLS certificates, and removes Native Messaging host registration.
+
+If you suspect token leakage:
+1. Run `npx guihand --revoke-all` (or `--rotate-tokens` to re-key immediately).
+2. Click **Revoke (撤销)** in the GuiHand Chrome sidepanel and reload the extension.
+3. Inspect `~/.guihand/audit.log` for unexpected tool invocations.
+
+---
+
 ## Hardening Recommendations for Users / 用户加固建议
 
 - Restrict allowed websites and desktop applications in `~/.guihand/policy.json` when running autonomous workflows.
