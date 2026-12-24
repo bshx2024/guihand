@@ -8,6 +8,7 @@ const { createSecretStore } = require("../gateway/keychain");
 const { writePrivateFileAtomic, assertNotSymlink } = require("./fs-security");
 const { loadPolicy } = require("./policy");
 const { uninstallNativeHost } = require("../native/install");
+const { inspectRuntime } = require("../runtime/runtime-check");
 
 const LEGACY_TOKEN_FILE = "bridge-token";
 const IPC_ID_FILE = "ipc-id";
@@ -117,10 +118,31 @@ function runSecurityDoctor({
     });
   }
 
+  const runtime = inspectRuntime({ platform });
+  if (!runtime.nodeOk) {
+    findings.push({
+      level: "fail",
+      code: "node_version_unsupported",
+      message: runtime.hint,
+    });
+  } else {
+    ok.push(`Node runtime: ${runtime.nodeVersion} (${runtime.platform}-${runtime.arch})`);
+  }
+  if (!runtime.koffiOk) {
+    findings.push({
+      level: "warn",
+      code: "koffi_unavailable",
+      message: runtime.hint,
+    });
+  } else {
+    ok.push(`Native addon koffi loaded${runtime.koffiVersion ? ` (v${runtime.koffiVersion})` : ""}.`);
+  }
+
   return {
     ok: !findings.some((f) => f.level === "fail"),
     stateDir,
     backend: store.backend,
+    runtime,
     checksPassed: ok,
     findings,
   };

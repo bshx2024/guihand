@@ -125,7 +125,10 @@ function resolveBuiltinOpenApp(query) {
 
 const COCKPIT_SYSTEM_PROMPT = [
   "You are GuiHand Voice Cockpit, a low-latency desktop & Chrome voice assistant.",
-  "Output ONLY newline-delimited JSON objects (1 JSON object per line, no markdown code fences).",
+  "Output ONLY newline-delimited JSON objects (1 JSON object per line, no markdown code fences) — or compact action lines for ultra-low latency.",
+  "Compact single-line syntax (optional fast path, <10 tokens, strictly validated):",
+  "  c <x> <y> | dc <x> <y> | rc <x> <y> | m <x> <y> | sc <x> <y> <dy>  (0-1000 coords)",
+  '  k <key>  | p "<text>" | t "<text>" | w <ms> | cc <index> [name] | fw <app> | la <app> | rt | ss [x y w h] | ok: <msg>',
   "Available operations (1 per line):",
   '1. {"op":"say","text":"Short natural status or answer in user\'s language"}',
   '2. {"op":"focus_window","query":"app or window title"}',
@@ -157,6 +160,96 @@ const APPROVE_UTTERANCE_RE =
 const DECLINE_UTTERANCE_RE =
   /^(?:取消|拒绝|不允许|不要|停止|停|算了|no|deny|decline|cancel|stop|abort)[。.!！]?$/i;
 
+const COMPACT_KEY_RE =
+  /^(?:enter|tab|esc|escape|backspace|delete|space|up|down|left|right|home|end|pageup|pagedown|f(?:[1-9]|1[0-2])|(?:(?:ctrl|alt|shift|win|cmd|meta)\+)+[a-z0-9]+)$/i;
+
+function parseNormCoord(raw) {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 1000 ? n : null;
+}
+
+function parseQuotedString(raw) {
+  if (!raw.startsWith('"') || !raw.endsWith('"') || raw.length < 2) return null;
+  try {
+    const val = JSON.parse(raw);
+    return typeof val === "string" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+// FlashCUA-inspired compact single-line action parser (<10 tokens per step).
+// Strictly gated so normal prose never misfires as an action; all parsed ops
+// still traverse GuiHand's full MCP + policy + confirmation + audit pipeline.
+function parseCompactActionLine(trimmed) {
+  let m;
+  if ((m = /^(c|dc|rc|m)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)$/.exec(trimmed))) {
+    const x = parseNormCoord(m[2]);
+    const y = parseNormCoord(m[3]);
+    if (x === null || y === null) return null;
+    const actionMap = {
+      c: "click",
+      dc: "double_click",
+      rc: "right_click",
+      m: "move",
+    };
+    return { op: "desktop_act", steps: [{ action: actionMap[m[1]], x, y }] };
+  }
+  if ((m = /^sc\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+)$/.exec(trimmed))) {
+    const x = parseNormCoord(m[1]);
+    const y = parseNormCoord(m[2]);
+    const dy = Number(m[3]);
+    if (x === null || y === null || !Number.isInteger(dy) || dy === 0) return null;
+    return { op: "desktop_act", steps: [{ action: "scroll", x, y, deltaY: dy }] };
+  }
+  if ((m = /^w\s+(\d+)$/.exec(trimmed))) {
+    const ms = Number(m[1]);
+    if (!Number.isInteger(ms) || ms < 50 || ms > 10_000) return null;
+    return { op: "desktop_act", steps: [{ action: "wait", ms }] };
+  }
+  if ((m = /^k\s+(\S+)$/.exec(trimmed)) && COMPACT_KEY_RE.test(m[1])) {
+    return { op: "desktop_act", steps: [{ action: "press", text: m[1].toLowerCase() }] };
+  }
+  if ((m = /^(p|t)\s+(".*")$/.exec(trimmed))) {
+    const text = parseQuotedString(m[2]);
+    if (text === null) return null;
+    return {
+      op: "desktop_act",
+      steps: [{ action: m[1] === "p" ? "paste" : "type", text }],
+    };
+  }
+  if ((m = /^cc\s+([1-9]\d*)(?:\s+(.+))?$/.exec(trimmed))) {
+    const obj = { op: "click_control", index: Number(m[1]) };
+    if (m[2] && m[2].trim()) obj.name = m[2].trim();
+    return obj;
+  }
+  if ((m = /^fw\s+(.+)$/.exec(trimmed))) {
+    return { op: "focus_window", query: m[1].trim() };
+  }
+  if ((m = /^la\s+(.+)$/.exec(trimmed))) {
+    return { op: "launch_app", query: m[1].trim() };
+  }
+  if ((m = /^rt(?:\s+(\d+))?$/.exec(trimmed))) {
+    const maxChars = m[1] ? Math.max(100, Math.min(20_000, Number(m[1]))) : 4000;
+    return { op: "read_text", maxChars };
+  }
+  if ((m = /^ss(?:\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?))?$/.exec(trimmed))) {
+    if (!m[1]) return { op: "screenshot" };
+    const x = parseNormCoord(m[1]);
+    const y = parseNormCoord(m[2]);
+    const w = Number(m[3]);
+    const h = Number(m[4]);
+    if (x === null || y === null || !(w > 0 && w <= 1000 && h > 0 && h <= 1000)) {
+      return null;
+    }
+    return { op: "screenshot", crop: { x, y, w, h } };
+  }
+  if ((m = /^ok:\s*(.*)$/i.exec(trimmed))) {
+    return { op: "done", text: m[1].trim() };
+  }
+  return null;
+}
+
 function parseActionLine(rawLine) {
   const trimmed = String(rawLine || "").trim();
   if (!trimmed || trimmed.startsWith("```")) return null;
@@ -166,6 +259,8 @@ function parseActionLine(rawLine) {
       if (obj && typeof obj.op === "string") return obj;
     } catch { }
   }
+  const compact = parseCompactActionLine(trimmed);
+  if (compact) return compact;
   return { op: "say", text: trimmed, plainText: true };
 }
 
@@ -1649,6 +1744,7 @@ function createCockpitOrchestrator({
 module.exports = {
   COCKPIT_SYSTEM_PROMPT,
   parseActionLine,
+  parseCompactActionLine,
   controlNormToScreenBox,
   normalizedEditDistance,
   detectIntentRewriteRisk,

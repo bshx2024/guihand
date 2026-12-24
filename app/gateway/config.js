@@ -7,10 +7,16 @@ const { assertNotSymlink, writePrivateFileAtomic } = require("../headless/fs-sec
 
 const APIVALE_KEYS_URL = "https://apivale.com/keys";
 const APIVALE_WALLET_URL = "https://apivale.com/wallet";
+const GUIHAND_HOME_URL = "https://guihand.com";
+const GUIHAND_FREE_DEFAULT_BASE_URL = "https://api.guihand.com";
 const APIVALE_PINNED_MODELS = [
   "deepseek-v4.1-flash",
   "glm-5.3-flash",
   "qwen3.8-max",
+];
+const GUIHAND_FREE_MODELS = [
+  "deepseek-v4.1-flash",
+  "glm-5.3-flash",
 ];
 
 const PROVIDERS = {
@@ -22,10 +28,25 @@ const PROVIDERS = {
     anthropicBaseUrl: "https://apivale.com",
     supportsAnthropic: true,
     requiresKey: true,
+    supportsAds: false,
     keysUrl: APIVALE_KEYS_URL,
     walletUrl: APIVALE_WALLET_URL,
     defaultModel: "deepseek-v4.1-flash",
     recommendedModels: APIVALE_PINNED_MODELS,
+  },
+  "guihand-free": {
+    id: "guihand-free",
+    name: "GuiHand Free",
+    label: "GuiHand 免费档 (含赞助卡片)",
+    openaiBaseUrl: `${GUIHAND_FREE_DEFAULT_BASE_URL}/v1`,
+    anthropicBaseUrl: GUIHAND_FREE_DEFAULT_BASE_URL,
+    supportsAnthropic: true,
+    requiresKey: true,
+    supportsAds: true,
+    keysUrl: GUIHAND_HOME_URL,
+    walletUrl: APIVALE_WALLET_URL,
+    defaultModel: "deepseek-v4.1-flash",
+    recommendedModels: GUIHAND_FREE_MODELS,
   },
   deepseek: {
     id: "deepseek",
@@ -162,6 +183,10 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
   const providerId = PROVIDERS[stored.provider] ? stored.provider : "apivale";
   const preset = PROVIDERS[providerId];
 
+  const freeBaseOverride =
+    providerId === "guihand-free" && env.GUIHAND_FREE_BASE_URL
+      ? normalizeAnthropicBaseUrl(env.GUIHAND_FREE_BASE_URL)
+      : "";
   const openaiBaseUrl =
     providerId === "custom"
       ? normalizeOpenaiBaseUrl(
@@ -171,17 +196,20 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
             env.OPENSKY_OPENAI_BASE_URL ||
             APIVALE_DEFAULT_OPENAI_URL(),
         )
-      : preset.openaiBaseUrl;
+      : freeBaseOverride
+        ? `${freeBaseOverride}/v1`
+        : preset.openaiBaseUrl;
 
   const rawAnthropic =
     providerId === "custom"
       ? stored.customAnthropicBaseUrl ?? stored.anthropicBaseUrl ?? ""
-      : preset.anthropicBaseUrl;
+      : freeBaseOverride || preset.anthropicBaseUrl;
   const anthropicBaseUrl = normalizeAnthropicBaseUrl(rawAnthropic);
   const supportsAnthropic = Boolean(anthropicBaseUrl);
 
   const envKey =
     (providerId === "apivale" ? env.APIVALE_API_KEY : "") ||
+    (providerId === "guihand-free" ? env.GUIHAND_SESSION_TOKEN : "") ||
     env.GUIHAND_API_KEY ||
     env.OPENSKY_API_KEY ||
     "";
@@ -217,6 +245,7 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
     openaiBaseUrl,
     anthropicBaseUrl,
     supportsAnthropic,
+    supportsAds: Boolean(preset.supportsAds),
     requiresKey: preset.requiresKey,
     apiKey,
     hasApiKey: Boolean(apiKey),
@@ -403,6 +432,9 @@ module.exports = {
   APIVALE_KEYS_URL,
   APIVALE_WALLET_URL,
   APIVALE_PINNED_MODELS,
+  GUIHAND_HOME_URL,
+  GUIHAND_FREE_DEFAULT_BASE_URL,
+  GUIHAND_FREE_MODELS,
   PROVIDERS,
   defaultStateDir,
   gatewayConfigPath,

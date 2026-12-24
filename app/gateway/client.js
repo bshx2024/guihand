@@ -1,10 +1,16 @@
-// OpenAI-compatible HTTP client for Apivale & third-party LLM gateways.
+// OpenAI-compatible HTTP client for Apivale, GuiHand Free BFF & third-party LLM gateways.
+const crypto = require("node:crypto");
+const { version: packageVersion } = require("../../package.json");
 const {
   APIVALE_KEYS_URL,
   APIVALE_WALLET_URL,
 } = require("./config");
 
 const DEFAULT_LLM_TIMEOUT_MS = 60_000;
+
+function createRequestId() {
+  return `req_${crypto.randomBytes(12).toString("hex")}`;
+}
 
 function createGatewaySignal(signal, timeoutMs) {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -15,23 +21,50 @@ function createGatewaySignal(signal, timeoutMs) {
   return signal;
 }
 
-function buildAuthHeaders(config) {
+function buildAuthHeaders(config, requestId = createRequestId()) {
   const headers = {
     Accept: "application/json",
     "Content-Type": "application/json",
+    "X-Request-Id": requestId,
   };
+  if (config.provider === "guihand-free") {
+    headers["X-Guihand-Client"] = `guihand-desktop/${packageVersion}`;
+  }
   if (config.apiKey) {
     headers.Authorization = `Bearer ${config.apiKey}`;
   }
   return headers;
 }
 
-function classifyGatewayFailure(config, status, rawMessage = "", code = "") {
+function classifyGatewayFailure(config, status, rawMessage = "", code = "", requestId = "") {
   const msg = String(rawMessage || "").trim();
   const lower = `${msg} ${code}`.toLowerCase();
   const isApivale = config.provider === "apivale";
+  const isFree = config.provider === "guihand-free";
   const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
   const walletUrl = config.walletUrl || APIVALE_WALLET_URL;
+  const trace = requestId ? ` [req=${requestId}]` : "";
+
+  if (isFree && lower.includes("ad_lease_required")) {
+    return Object.assign(
+      Error(`⚠️ 免费档需要保持输入框上方赞助卡片可见以续期，或一键切换至 Apivale 无广告付费模式 (${walletUrl})。${trace}`),
+      { statusCode: status || 402, quotaExhausted: true, errorCode: "ad_lease_required", requestId },
+    );
+  }
+
+  if (isFree && (lower.includes("daily_budget_exhausted") || lower.includes("user_daily_cap_reached"))) {
+    return Object.assign(
+      Error(`⚠️ 今日免费广告额度已用完，请切换至 Apivale 按量付费继续使用 (${walletUrl})。${trace}`),
+      { statusCode: status || 402, quotaExhausted: true, errorCode: code || "daily_budget_exhausted", requestId },
+    );
+  }
+
+  if (status === 429) {
+    return Object.assign(
+      Error(`⚠️ 请求过于频繁 (HTTP 429)，请稍后重试，或切换至 Apivale 付费模式 (${walletUrl})。${trace}`),
+      { statusCode: 429, rateLimited: true, errorCode: code || "rate_limit_exceeded", requestId },
+    );
+  }
 
   const isQuota =
     status === 402 ||
@@ -39,31 +72,35 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "") {
 
   if (isQuota) {
     const friendly = isApivale
-      ? `⚠️ Apivale 账户额度不足，请前往 ${walletUrl} 充值后继续使用。`
-      : `⚠️ 当前供应商 (${config.providerName}) 额度不足${walletUrl ? `（充值地址：${walletUrl}）` : ""}，或切换至默认推荐的 Apivale 网关 (${APIVALE_WALLET_URL})。`;
+      ? `⚠️ Apivale 账户额度不足，请前往 ${walletUrl} 充值后继续使用。${trace}`
+      : `⚠️ 当前供应商 (${config.providerName}) 额度不足${walletUrl ? `（充值地址：${walletUrl}）` : ""}，或切换至默认推荐的 Apivale 网关 (${APIVALE_WALLET_URL})。${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status || 402,
       quotaExhausted: true,
+      errorCode: code || "quota_exhausted",
+      requestId,
     });
   }
 
   if (status === 401 || status === 403) {
     const friendly = isApivale
-      ? `⚠️ Apivale API 密钥无效或未激活。请在右侧边栏「AI 模型网关」重新粘贴密钥，或访问 ${keysUrl} 获取密钥。`
-      : `⚠️ 当前供应商 (${config.providerName}) API 密钥无效或未授权 (HTTP ${status})。请检查密钥，或切换至 Apivale 聚合网关 (${APIVALE_KEYS_URL})。`;
+      ? `⚠️ Apivale API 密钥无效或未激活。请在右侧边栏「AI 模型网关」重新粘贴密钥，或访问 ${keysUrl} 获取密钥。${trace}`
+      : `⚠️ 当前供应商 (${config.providerName}) API 密钥无效或未授权 (HTTP ${status})。请检查密钥，或切换至 Apivale 聚合网关 (${APIVALE_KEYS_URL})。${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status,
       authFailed: true,
+      errorCode: code || "auth_failed",
+      requestId,
     });
   }
 
   return Object.assign(
     Error(
       msg
-        ? `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"}): ${msg}`
-        : `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"})。`,
+        ? `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"}): ${msg}${trace}`
+        : `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"})。${trace}`,
     ),
-    { statusCode: status || 500 },
+    { statusCode: status || 500, errorCode: code || "gateway_error", requestId },
   );
 }
 
@@ -83,15 +120,17 @@ async function fetchGatewayModels(
     );
   }
 
+  const requestId = createRequestId();
   let response;
   try {
     response = await fetchImpl(`${config.openaiBaseUrl}/models`, {
       method: "GET",
-      headers: buildAuthHeaders(config),
+      headers: buildAuthHeaders(config, requestId),
       redirect: "error",
       signal: createGatewaySignal(signal, timeoutMs),
     });
   } catch (error) {
+    if (signal?.aborted) throw error;
     throw Error(
       `无法连接模型网关 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
@@ -111,6 +150,7 @@ async function fetchGatewayModels(
       response.status,
       errObj.message || payload?.message || "",
       errObj.code || errObj.type || "",
+      response.headers?.get?.("x-request-id") || errObj.requestId || requestId,
     );
   }
 
@@ -198,16 +238,18 @@ async function runGatewayChat(
     body.max_tokens = maxTokens;
   }
 
+  const requestId = createRequestId();
   let response;
   try {
     response = await fetchImpl(`${config.openaiBaseUrl}/chat/completions`, {
       method: "POST",
-      headers: buildAuthHeaders(config),
+      headers: buildAuthHeaders(config, requestId),
       body: JSON.stringify(body),
       redirect: "error",
       signal: createGatewaySignal(signal, timeoutMs),
     });
   } catch (error) {
+    if (signal?.aborted) throw error;
     throw Error(
       `模型网关请求网络异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
@@ -227,6 +269,7 @@ async function runGatewayChat(
       response.status,
       errObj.message || payload?.message || "",
       errObj.code || errObj.type || "",
+      response.headers?.get?.("x-request-id") || errObj.requestId || requestId,
     );
   }
 
@@ -326,8 +369,9 @@ async function streamGatewayChat(
     body.max_tokens = maxTokens;
   }
 
+  const requestId = createRequestId();
   const headers = {
-    ...buildAuthHeaders(config),
+    ...buildAuthHeaders(config, requestId),
     Accept: "text/event-stream, application/json",
   };
 
@@ -360,6 +404,7 @@ async function streamGatewayChat(
       response.status,
       errObj.message || payload?.message || "",
       errObj.code || errObj.type || "",
+      response.headers?.get?.("x-request-id") || errObj.requestId || requestId,
     );
   }
 

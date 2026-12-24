@@ -16,10 +16,12 @@ const {
   extractMaskRects,
   projectMasksToCapture,
   isPngBuffer,
+  cropPngBuffer,
   maskPngBuffer,
 } = require("./mask");
 const {
   computeFrameDigest,
+  computeDirtyRegion,
   framesChanged,
   diffSnapshots,
 } = require("./change-detector");
@@ -512,6 +514,11 @@ function toolDefinitions({
           ifChanged: {
             type: "boolean",
             description: "Omit image if unchanged since last capture.",
+          },
+          delta: {
+            type: "boolean",
+            description:
+              "Return only the changed dirty-rect PNG region when smaller than 70% of the frame (falls back to full frame otherwise).",
           },
         },
         additionalProperties: false,
@@ -1616,6 +1623,7 @@ function createMcpServer({
       crop = null,
       signal,
       ifChanged = false,
+      delta = false,
       trackFrame = true,
       freshMasks = false,
     } = {},
@@ -1745,9 +1753,43 @@ function createMcpServer({
       lastFrames.set(frameKey, digest);
     }
     const omitted = Boolean(ifChanged && !changed);
+    let outImage = image;
+    let deltaInfo = null;
+    if (delta && !omitted) {
+      if (image.mimeType === "image/png" && isPngBuffer(imgBuf)) {
+        const dirty = computeDirtyRegion(prevDigest, digest);
+        if (dirty.changed && dirty.crop) {
+          const cropped = cropPngBuffer(imgBuf, dirty.crop);
+          if (cropped) {
+            outImage = {
+              mimeType: "image/png",
+              data: cropped.buffer.toString("base64"),
+            };
+            const projectedCrop = crop
+              ? {
+                  x: Math.round((crop.x + (dirty.crop.x * crop.w) / 1000) * 10) / 10,
+                  y: Math.round((crop.y + (dirty.crop.y * crop.h) / 1000) * 10) / 10,
+                  w: Math.round(((dirty.crop.w * crop.w) / 1000) * 10) / 10,
+                  h: Math.round(((dirty.crop.h * crop.h) / 1000) * 10) / 10,
+                }
+              : dirty.crop;
+            deltaInfo = {
+              delta: true,
+              deltaCrop: projectedCrop,
+              deltaAreaRatio: dirty.areaRatio,
+              changedBlocks: dirty.changedBlocks,
+            };
+          }
+        } else {
+          deltaInfo = { delta: false, deltaFallback: dirty.reason };
+        }
+      } else {
+        deltaInfo = { delta: false, deltaFallback: "non_png_frame" };
+      }
+    }
     return {
-      image,
-      dataUrl: `data:${image.mimeType};base64,${image.data}`,
+      image: outImage,
+      dataUrl: `data:${outImage.mimeType};base64,${outImage.data}`,
       bounds,
       maskedRegions: projectedMasks.length,
       maskWarning: uiaUnavailable ? "uia_unavailable" : null,
@@ -1755,6 +1797,7 @@ function createMcpServer({
       frameHash: digest.hash,
       changed,
       omitted,
+      deltaInfo,
     };
   }
 
@@ -1983,6 +2026,7 @@ function createMcpServer({
         targetBounds,
         signal,
         ifChanged: Boolean(params.ifChanged),
+        delta: Boolean(params.delta),
         freshMasks: true,
       });
       const cursor = await activeScreen.cursor();
@@ -1996,6 +2040,7 @@ function createMcpServer({
       };
       if (shot.maskedRegions > 0) meta.maskedRegions = shot.maskedRegions;
       if (shot.maskWarning) meta.maskWarning = shot.maskWarning;
+      if (shot.deltaInfo) Object.assign(meta, shot.deltaInfo);
       if (shot.omitted) {
         meta.unchanged = true;
       } else {
@@ -2221,6 +2266,7 @@ function createMcpServer({
         crop,
         signal,
         ifChanged: Boolean(params.ifChanged),
+        delta: Boolean(params.delta),
         freshMasks: true,
       });
       const cursor = await activeScreen.cursor();
@@ -2235,6 +2281,7 @@ function createMcpServer({
       };
       if (shot.maskedRegions > 0) meta.maskedRegions = shot.maskedRegions;
       if (shot.maskWarning) meta.maskWarning = shot.maskWarning;
+      if (shot.deltaInfo) Object.assign(meta, shot.deltaInfo);
       const summary = crop
         ? { ...meta, crop }
         : { ...meta, coordinateSpace: "0-1000" };

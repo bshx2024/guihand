@@ -42,7 +42,7 @@ function computePngLumaGrid(buf) {
       grid[gy * GRID + gx] = count > 0 ? sum / count : 0;
     }
   }
-  return grid;
+  return { grid, width, height };
 }
 
 function computeFrameDigest(bufferOrBase64, mimeType = "") {
@@ -50,9 +50,95 @@ function computeFrameDigest(bufferOrBase64, mimeType = "") {
     ? bufferOrBase64
     : Buffer.from(String(bufferOrBase64 || ""), "base64");
   const hash = crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
-  const luma =
+  const gridInfo =
     mimeType === "image/png" && isPngBuffer(buf) ? computePngLumaGrid(buf) : null;
-  return { hash, bytes: buf.length, luma };
+  return {
+    hash,
+    bytes: buf.length,
+    luma: gridInfo?.grid || null,
+    width: gridInfo?.width || 0,
+    height: gridInfo?.height || 0,
+  };
+}
+
+// FlashCUA-inspired frame-delta dirty-rect detector over the 8x8 luma grid.
+// Returns a normalized 0-1000 bounding box when a subset of cells changed;
+// falls back to crop=null on first frame, resolution mismatch, or large changes.
+function computeDirtyRegion(
+  prev,
+  next,
+  { maxBlockThreshold = 3.0, padCells = 0, maxChangedAreaRatio = 0.7 } = {},
+) {
+  if (!prev || !next) {
+    return { changed: true, changedBlocks: 0, areaRatio: 1, crop: null, reason: "no_previous_frame" };
+  }
+  if (prev.hash === next.hash) {
+    return { changed: false, changedBlocks: 0, areaRatio: 0, crop: null, reason: "identical_hash" };
+  }
+  if (
+    !prev.luma ||
+    !next.luma ||
+    prev.luma.length !== GRID * GRID ||
+    next.luma.length !== GRID * GRID
+  ) {
+    return { changed: true, changedBlocks: 0, areaRatio: 1, crop: null, reason: "no_luma_grid" };
+  }
+  if (
+    prev.width &&
+    next.width &&
+    (prev.width !== next.width || prev.height !== next.height)
+  ) {
+    return { changed: true, changedBlocks: 0, areaRatio: 1, crop: null, reason: "size_mismatch" };
+  }
+
+  let minGx = GRID;
+  let minGy = GRID;
+  let maxGx = -1;
+  let maxGy = -1;
+  let changedBlocks = 0;
+
+  for (let gy = 0; gy < GRID; gy++) {
+    for (let gx = 0; gx < GRID; gx++) {
+      const i = gy * GRID + gx;
+      if (Math.abs(prev.luma[i] - next.luma[i]) >= maxBlockThreshold) {
+        changedBlocks++;
+        if (gx < minGx) minGx = gx;
+        if (gy < minGy) minGy = gy;
+        if (gx > maxGx) maxGx = gx;
+        if (gy > maxGy) maxGy = gy;
+      }
+    }
+  }
+
+  if (changedBlocks === 0) {
+    return { changed: false, changedBlocks: 0, areaRatio: 0, crop: null, reason: "below_threshold" };
+  }
+
+  const pad = Math.max(0, Math.floor(padCells));
+  const gx0 = Math.max(0, minGx - pad);
+  const gy0 = Math.max(0, minGy - pad);
+  const gx1 = Math.min(GRID - 1, maxGx + pad);
+  const gy1 = Math.min(GRID - 1, maxGy + pad);
+
+  const x = Math.floor((gx0 * 1000) / GRID);
+  const y = Math.floor((gy0 * 1000) / GRID);
+  const x2 = Math.ceil(((gx1 + 1) * 1000) / GRID);
+  const y2 = Math.ceil(((gy1 + 1) * 1000) / GRID);
+  const w = Math.max(1, Math.min(1000 - x, x2 - x));
+  const h = Math.max(1, Math.min(1000 - y, y2 - y));
+  const areaRatio = Number(((w * h) / 1_000_000).toFixed(4));
+
+  if (areaRatio > maxChangedAreaRatio) {
+    return { changed: true, changedBlocks, areaRatio, crop: null, reason: "area_exceeds_threshold" };
+  }
+
+  return {
+    changed: true,
+    changedBlocks,
+    areaRatio,
+    crop: { x, y, w, h },
+    reason: "dirty_rect",
+  };
 }
 
 function framesChanged(
@@ -122,7 +208,9 @@ function diffSnapshots(prevSnap, nextSnap) {
 }
 
 module.exports = {
+  GRID,
   computeFrameDigest,
+  computeDirtyRegion,
   framesChanged,
   diffSnapshots,
 };

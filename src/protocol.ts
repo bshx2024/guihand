@@ -1,5 +1,5 @@
 // Shared typed contract between src/panel.tsx and src/worker.ts.
-export type ProviderId = 'apivale' | 'deepseek' | 'openrouter' | 'ollama' | 'custom'
+export type ProviderId = 'apivale' | 'guihand-free' | 'deepseek' | 'openrouter' | 'ollama' | 'custom'
 
 export type ProviderOption = {
   id: ProviderId
@@ -7,6 +7,7 @@ export type ProviderOption = {
   label: string
   requiresKey: boolean
   supportsAnthropic: boolean
+  supportsAds?: boolean
   keysUrl: string
   walletUrl: string
   recommendedModels: string[]
@@ -22,6 +23,7 @@ export type GatewayViewState = {
   customOpenaiBaseUrl: string
   customAnthropicBaseUrl: string
   supportsAnthropic: boolean
+  supportsAds?: boolean
   requiresKey: boolean
   hasApiKey: boolean
   maskedApiKey: string

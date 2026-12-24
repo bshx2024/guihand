@@ -71,22 +71,24 @@ function windowsRegExe() {
   return path.win32.join(sysRoot, "System32", "reg.exe");
 }
 
-function writeLauncher(dir, platform = process.platform) {
+function writeLauncher(dir, platform = process.platform, { isElectron = Boolean(process.versions.electron) } = {}) {
   ensurePrivateDir(dir, { platform });
   if (platform === "win32") {
     const file = path.join(dir, "guihand-native-host.cmd");
+    const electronLine = isElectron ? 'set "ELECTRON_RUN_AS_NODE=1"\r\n' : "";
     fs.writeFileSync(
       file,
-      `@echo off\r\n"${escapeCmdValue(process.execPath)}" "${escapeCmdValue(HOST_SCRIPT)}" %*\r\n`,
+      `@echo off\r\n${electronLine}"${escapeCmdValue(process.execPath)}" "${escapeCmdValue(HOST_SCRIPT)}" %*\r\n`,
       "utf8",
     );
     hardenWindowsAcl(file, { platform, isDir: false });
     return file;
   }
   const file = path.join(dir, "guihand-native-host.sh");
+  const electronPrefix = isElectron ? "ELECTRON_RUN_AS_NODE=1 " : "";
   fs.writeFileSync(
     file,
-    `#!/bin/sh\nexec ${escapeShSingleQuote(process.execPath)} ${escapeShSingleQuote(HOST_SCRIPT)} "$@"\n`,
+    `#!/bin/sh\nexec ${electronPrefix}${escapeShSingleQuote(process.execPath)} ${escapeShSingleQuote(HOST_SCRIPT)} "$@"\n`,
     { encoding: "utf8", mode: 0o755 },
   );
   fs.chmodSync(file, 0o755);
@@ -166,6 +168,7 @@ module.exports = {
   HOST_SCRIPT,
   buildManifest,
   normalizeExtensionIds,
+  writeLauncher,
   installNativeHost,
   uninstallNativeHost,
 };

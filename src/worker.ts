@@ -31,6 +31,7 @@ const {
       openaiBaseUrl: string
       anthropicBaseUrl: string
       supportsAnthropic: boolean
+      supportsAds?: boolean
       requiresKey: boolean
       keysUrl: string
       walletUrl: string
@@ -47,6 +48,7 @@ const {
     customOpenaiBaseUrl: string
     customAnthropicBaseUrl: string
     supportsAnthropic: boolean
+    supportsAds: boolean
     requiresKey: boolean
     apiKey: string
     hasApiKey: boolean
@@ -130,6 +132,7 @@ function providerOptionsList(): ProviderOption[] {
       label: p.label,
       requiresKey: p.requiresKey,
       supportsAnthropic: p.supportsAnthropic,
+      supportsAds: Boolean(p.supportsAds),
       keysUrl: p.keysUrl,
       walletUrl: p.walletUrl,
       recommendedModels: [...p.recommendedModels]
@@ -376,6 +379,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       customOpenaiBaseUrl: resolved.customOpenaiBaseUrl,
       customAnthropicBaseUrl: resolved.customAnthropicBaseUrl,
       supportsAnthropic: resolved.supportsAnthropic,
+      supportsAds: Boolean(resolved.supportsAds),
       requiresKey: resolved.requiresKey,
       hasApiKey: resolved.hasApiKey,
       maskedApiKey: resolved.maskedApiKey,

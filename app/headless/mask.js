@@ -291,7 +291,18 @@ function makePngChunk(type, data) {
   return Buffer.concat([lenBuf, crcInput, crcBuf]);
 }
 
-function encodePngFromDecoded({ width, height, bpp, pixels, ihdrData }) {
+function encodePngFromDecoded({ width, height, colorType, bpp, pixels, ihdrData }) {
+  const ihdr =
+    ihdrData && ihdrData.length === 13
+      ? ihdrData
+      : (() => {
+          const b = Buffer.alloc(13);
+          b.writeUInt32BE(width, 0);
+          b.writeUInt32BE(height, 4);
+          b[8] = 8;
+          b[9] = colorType ?? 6;
+          return b;
+        })();
   const stride = width * bpp;
   const scanlines = Buffer.allocUnsafe(height * (stride + 1));
   for (let y = 0; y < height; y++) {
@@ -302,10 +313,42 @@ function encodePngFromDecoded({ width, height, bpp, pixels, ihdrData }) {
   const compressed = zlib.deflateSync(scanlines);
   return Buffer.concat([
     PNG_SIG,
-    makePngChunk("IHDR", ihdrData),
+    makePngChunk("IHDR", ihdr),
     makePngChunk("IDAT", compressed),
     makePngChunk("IEND", Buffer.alloc(0)),
   ]);
+}
+
+// Crop a PNG buffer to a 0-1000 normalized rectangle (preserves color type & bit depth).
+function cropPngBuffer(buf, crop) {
+  if (!isPngBuffer(buf) || !crop || typeof crop !== "object") return null;
+  const decoded = decodePng(buf);
+  if (!decoded) return null;
+  const { width, height, colorType, bpp, pixels, ihdrData } = decoded;
+  const rect = computeCropPixels(crop, width, height);
+  const srcStride = width * bpp;
+  const dstStride = rect.width * bpp;
+  const outPixels = Buffer.allocUnsafe(rect.height * dstStride);
+  for (let y = 0; y < rect.height; y++) {
+    const srcStart = (rect.y + y) * srcStride + rect.x * bpp;
+    pixels.copy(outPixels, y * dstStride, srcStart, srcStart + dstStride);
+  }
+  const nextIhdr = Buffer.from(ihdrData);
+  nextIhdr.writeUInt32BE(rect.width, 0);
+  nextIhdr.writeUInt32BE(rect.height, 4);
+  return {
+    buffer: encodePngFromDecoded({
+      width: rect.width,
+      height: rect.height,
+      colorType,
+      bpp,
+      pixels: outPixels,
+      ihdrData: nextIhdr,
+    }),
+    pixelRect: rect,
+    sourceWidth: width,
+    sourceHeight: height,
+  };
 }
 
 function encodePngRgba(width, height, rgbaBuffer) {
@@ -365,5 +408,6 @@ module.exports = {
   isPngBuffer,
   decodePng,
   encodePngRgba,
+  cropPngBuffer,
   maskPngBuffer,
 };
