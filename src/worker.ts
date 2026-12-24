@@ -306,19 +306,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function refreshStatusBar(view: GatewayViewState): Promise<void> {
-    let text = 'Apivale: 待激活 (点击配置)'
+    let text = 'GuiHand: Setup needed (click ⚡)'
     let tone: 'warning' | 'success' | 'accent' = 'warning'
-    let tooltip = '点击直接打开「AI 模型网关」配置面板'
+    let tooltip = 'Open the AI Model Gateway side panel to configure GuiHand or a custom LLM'
 
     if (view.isConfigured) {
       if (view.quotaExhausted) {
-        text = `${view.providerName}: 额度不足 · 点击充值`
+        text = `${view.providerName}: Low balance · Top up`
         tone = 'warning'
-        tooltip = `${view.providerName} 额度不足，点击打开「AI 模型网关」充值或更换密钥`
+        tooltip = `${view.providerName} balance is low. Click to open AI Model Gateway and top up or update your key.`
       } else {
         text = `${view.providerName} · ${view.model}`
         tone = 'success'
-        tooltip = `当前已激活 ${view.providerName} (${view.model}) · 点击打开网关配置`
+        tooltip = `Active: ${view.providerName} (${view.model}) · Click to manage gateway settings`
       }
     }
 
@@ -472,9 +472,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (opened) return undefined
     const { view } = await buildCurrentState()
     if (!view.isConfigured) {
-      return '尚未激活第三方大模型网关。请点击 Orca 右侧边栏的闪电图标「AI 模型网关」，一键获取密钥并激活 Apivale。'
+      return 'AI Model Gateway is not configured yet. Open the AI Model Gateway side panel (⚡) to add your GuiHand API key.'
     }
-    return `当前已激活 ${view.providerName} 网关 · 默认模型：${view.model} (${view.openaiBaseUrl})`
+    return `Active gateway: ${view.providerName} · Default model: ${view.model} (${view.openaiBaseUrl})`
   })
 
   orca.panels.handle('gateway.get', async () => {
@@ -538,7 +538,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const savedView = await persistAll(nextState)
         return {
           ok: true,
-          message: `✅ ${savedView.providerName} 连接验证成功！已加载 ${res.models.length} 个可用模型，当前主力模型：${savedView.model}`,
+          message: `✅ Connected to ${savedView.providerName}! Loaded ${res.models.length} models. Default model: ${savedView.model}`,
           state: savedView
         }
       } catch (err) {
@@ -556,7 +556,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const savedView = await persistAll(nextState)
     return {
       ok: true,
-      message: `已保存 ${savedView.providerName} 配置（主力模型：${savedView.model}）。`,
+      message: `Saved ${savedView.providerName} configuration (default model: ${savedView.model}).`,
       state: savedView
     }
   })
@@ -579,7 +579,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const view = await persistAll(nextState)
       return {
         ok: true,
-        message: `✅ 已刷新模型列表（共 ${res.models.length} 个模型）。`,
+        message: `✅ Refreshed model list (${res.models.length} models available).`,
         state: view
       }
     } catch (err) {
@@ -600,8 +600,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         ok: false,
         message:
           resolved.provider === 'apivale'
-            ? `请先填入 Apivale API 密钥并点击激活（获取地址：${resolved.keysUrl}）。`
-            : '请先填入有效的 API 密钥后再同步。',
+            ? `Please enter your GuiHand API key and activate first (${resolved.keysUrl}).`
+            : 'Please enter a valid API key before syncing.',
         state: view
       }
     }
@@ -613,18 +613,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       const syncRes = syncLocalAgentConfigs(resolved, opts)
       const nextView = await persistAll({ ...stored, syncedAgents: true })
       const skippedNote =
-        syncRes.skipped.length > 0 ? `（跳过：${syncRes.skipped.join('、')}）` : ''
+        syncRes.skipped.length > 0 ? ` (skipped: ${syncRes.skipped.join(', ')})` : ''
       const detectedNote = (() => {
         if (stored.testHomeDir && stored.testStateDir) return ''
         const { installed } = detectInstalledAgents()
         if (installed.length === 0) {
-          return ' ⚠️ 未检测到本地 Codex / Claude Code / OpenCode CLI，请先在 Orca「设置 > 智能体」中安装至少一个后再新建对话。'
+          return ' ⚠️ No local Codex / Claude Code / OpenCode CLI detected. Install one in GuiHand Settings → Agents before starting a chat.'
         }
-        return `（已检测到本地智能体：${installed.join(' / ')}）`
+        return ` (detected local agents: ${installed.join(' / ')})`
       })()
       return {
         ok: true,
-        message: `✅ 已将 ${resolved.providerName} (${resolved.model}) 同步至 ${syncRes.synced.join(' / ')} 默认配置，原配置已自动备份${skippedNote}。${detectedNote}`,
+        message: `✅ Synced ${resolved.providerName} (${resolved.model}) to ${syncRes.synced.join(' / ')} default configs. Original configs backed up automatically${skippedNote}.${detectedNote}`,
         state: nextView
       }
     } catch (err) {

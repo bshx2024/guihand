@@ -7,7 +7,7 @@
   "version": "0.2.0",
   "icon": "extension/icons/icon128.png",
   "license": "MIT",
-  "description": "Native GUI hands across Desktop & Chrome for coding agents, with one-click Apivale (https://apivale.com) & custom LLM gateway.",
+  "description": "Native GUI hands across Desktop & Chrome for coding agents, with built-in GuiHand & custom LLM gateway.",
   "engines": {
     "orca": ">=1.4.276"
   },
@@ -42,10 +42,10 @@
     "statusBarItems": [
       {
         "id": "ai-gateway-status",
-        "text": "Apivale: Setup needed (click ⚡)",
+        "text": "GuiHand: Setup needed (click ⚡)",
         "icon": "zap",
         "tone": "warning",
-        "tooltip": "Open the AI Model Gateway side panel to configure Apivale or a custom LLM",
+        "tooltip": "Open the AI Model Gateway side panel to configure GuiHand or a custom LLM",
         "command": "gateway.status"
       }
     ],

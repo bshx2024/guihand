@@ -578,7 +578,7 @@ function toolDefinitions({
     {
       name: "llm_status",
       description:
-        "Inspect configured AI model gateway (default: Apivale https://apivale.com/v1; pinned: " +
+        "Inspect configured AI model gateway (default: GuiHand https://api.guihand.com/v1; pinned: " +
         APIVALE_PINNED_MODELS.join(", ") +
         "), key status, and models.",
       inputSchema: {
@@ -762,7 +762,7 @@ function toolDefinitions({
       {
         name: "llm_chat",
         description:
-          "Call configured AI gateway (default: Apivale https://apivale.com/v1; models: " +
+          "Call configured AI gateway (default: GuiHand https://api.guihand.com/v1; models: " +
           APIVALE_PINNED_MODELS.join(", ") +
           ") with optional live desktop screenshot.",
         inputSchema: {

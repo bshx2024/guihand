@@ -80,11 +80,11 @@ function sanitizeTomlBasicString(value, fallback = "") {
 
 function buildCodexToml(config) {
   const pKey = sanitizeProviderTomlKey(config.provider);
-  const pName = sanitizeTomlBasicString(config.providerName, "Apivale");
+  const pName = sanitizeTomlBasicString(config.providerName, "GuiHand");
   const model = sanitizeTomlBasicString(config.model, "deepseek-v4.1-flash");
   const baseUrl = sanitizeTomlBasicString(
     config.openaiBaseUrl,
-    "https://apivale.com/v1",
+    "https://api.guihand.com/v1",
   );
   return [
     "# Managed by GuiHand AI Gateway (original backed up automatically)",
@@ -234,7 +234,7 @@ function syncLocalAgentConfigs(
         : {};
     opencodeJson.provider[pKey] = {
       npm: "@ai-sdk/openai-compatible",
-      name: config.providerName || "Apivale",
+      name: config.providerName || "GuiHand",
       options: {
         baseURL: config.openaiBaseUrl,
         apiKey: effectiveKey,

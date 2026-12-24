@@ -1,4 +1,4 @@
-// OpenAI-compatible HTTP client for Apivale, GuiHand Free BFF & third-party LLM gateways.
+// OpenAI-compatible HTTP client for GuiHand Gateway, GuiHand Free BFF & third-party LLM providers.
 const crypto = require("node:crypto");
 const { version: packageVersion } = require("../../package.json");
 const {
@@ -47,21 +47,21 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
 
   if (isFree && lower.includes("ad_lease_required")) {
     return Object.assign(
-      Error(`⚠️ 免费档需要保持输入框上方赞助卡片可见以续期，或一键切换至 Apivale 无广告付费模式 (${walletUrl})。${trace}`),
+      Error(`Free tier requires keeping the sponsor card above the composer visible, or upgrade to ad-free GuiHand credits (${walletUrl}).${trace}`),
       { statusCode: status || 402, quotaExhausted: true, errorCode: "ad_lease_required", requestId },
     );
   }
 
   if (isFree && (lower.includes("daily_budget_exhausted") || lower.includes("user_daily_cap_reached"))) {
     return Object.assign(
-      Error(`⚠️ 今日免费广告额度已用完，请切换至 Apivale 按量付费继续使用 (${walletUrl})。${trace}`),
+      Error(`Today's free ad-supported allowance has been reached. Upgrade to GuiHand pay-as-you-go credits to continue (${walletUrl}).${trace}`),
       { statusCode: status || 402, quotaExhausted: true, errorCode: code || "daily_budget_exhausted", requestId },
     );
   }
 
   if (status === 429) {
     return Object.assign(
-      Error(`⚠️ 请求过于频繁 (HTTP 429)，请稍后重试，或切换至 Apivale 付费模式 (${walletUrl})。${trace}`),
+      Error(`Rate limit exceeded (HTTP 429). Please retry shortly or upgrade to GuiHand paid credits (${walletUrl}).${trace}`),
       { statusCode: 429, rateLimited: true, errorCode: code || "rate_limit_exceeded", requestId },
     );
   }
@@ -72,8 +72,8 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
 
   if (isQuota) {
     const friendly = isApivale
-      ? `⚠️ Apivale 账户额度不足，请前往 ${walletUrl} 充值后继续使用。${trace}`
-      : `⚠️ 当前供应商 (${config.providerName}) 额度不足${walletUrl ? `（充值地址：${walletUrl}）` : ""}，或切换至默认推荐的 Apivale 网关 (${APIVALE_WALLET_URL})。${trace}`;
+      ? `Insufficient GuiHand credit balance. Top up at ${walletUrl} to resume immediately.${trace}`
+      : `Insufficient balance for ${config.providerName}${walletUrl ? ` (top up: ${walletUrl})` : ""}, or switch to GuiHand Gateway (${APIVALE_WALLET_URL}).${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status || 402,
       quotaExhausted: true,
@@ -84,8 +84,8 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
 
   if (status === 401 || status === 403) {
     const friendly = isApivale
-      ? `⚠️ Apivale API 密钥无效或未激活。请在右侧边栏「AI 模型网关」重新粘贴密钥，或访问 ${keysUrl} 获取密钥。${trace}`
-      : `⚠️ 当前供应商 (${config.providerName}) API 密钥无效或未授权 (HTTP ${status})。请检查密钥，或切换至 Apivale 聚合网关 (${APIVALE_KEYS_URL})。${trace}`;
+      ? `Invalid or inactive GuiHand API key. Update it in AI Model Gateway or create a key at ${keysUrl}.${trace}`
+      : `Invalid or unauthorized API key for ${config.providerName} (HTTP ${status}). Check your key or switch to GuiHand Gateway (${APIVALE_KEYS_URL}).${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status,
       authFailed: true,
@@ -97,8 +97,8 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
   return Object.assign(
     Error(
       msg
-        ? `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"}): ${msg}${trace}`
-        : `${config.providerName} 网关请求失败 (HTTP ${status || "ERR"})。${trace}`,
+        ? `${config.providerName} gateway request failed (HTTP ${status || "ERR"}): ${msg}${trace}`
+        : `${config.providerName} gateway request failed (HTTP ${status || "ERR"}).${trace}`,
     ),
     { statusCode: status || 500, errorCode: code || "gateway_error", requestId },
   );
@@ -109,14 +109,14 @@ async function fetchGatewayModels(
   { fetchImpl = globalThis.fetch, timeoutMs = 15_000, signal } = {},
 ) {
   if (!config.openaiBaseUrl) {
-    throw Error("请先填写有效的 OpenAI 兼容 Base URL。");
+    throw Error("Please configure a valid OpenAI-compatible Base URL first.");
   }
   if (config.requiresKey && !config.apiKey) {
     const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
     throw Error(
       config.provider === "apivale"
-        ? `请先填入 Apivale API 密钥（可前往 ${keysUrl} 获取）。`
-        : "请先填入当前供应商的 API Key。",
+        ? `Please enter your GuiHand API key first (${keysUrl}).`
+        : "Please enter an API key for the selected provider first.",
     );
   }
 
@@ -132,7 +132,7 @@ async function fetchGatewayModels(
   } catch (error) {
     if (signal?.aborted) throw error;
     throw Error(
-      `无法连接模型网关 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+      `Unable to reach model gateway (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
   }
 
@@ -192,12 +192,12 @@ async function runGatewayChat(
   } = {},
 ) {
   if (!config.openaiBaseUrl) {
-    throw Error("尚未配置有效的模型网关 Base URL，请在右侧边栏「AI 模型网关」中完成设置。");
+    throw Error("No valid model gateway Base URL configured. Set it up in AI Model Gateway.");
   }
   if (config.requiresKey && !config.apiKey) {
     const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
     throw Error(
-      `尚未配置 ${config.providerName} API 密钥。请在 Orca 右侧边栏打开「AI 模型网关」填入密钥（获取地址：${keysUrl}）。`,
+      `${config.providerName} API key is not configured. Open AI Model Gateway in the sidebar to add your key (${keysUrl}).`,
     );
   }
   const textPrompt = String(prompt || "").trim();
@@ -207,7 +207,7 @@ async function runGatewayChat(
 
   const chosenModel = String(model || config.model || "").trim();
   if (!chosenModel) {
-    throw Error("未指定模型名称 (model)。");
+    throw Error("No model name specified.");
   }
 
   const messages = [];
@@ -251,7 +251,7 @@ async function runGatewayChat(
   } catch (error) {
     if (signal?.aborted) throw error;
     throw Error(
-      `模型网关请求网络异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+      `Model gateway network error (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
   }
 
@@ -322,17 +322,17 @@ function buildMessages({ prompt, messages, system, imageDataUrl }) {
 
 function validateGatewayReady(config, modelOverride) {
   if (!config.openaiBaseUrl) {
-    throw Error("尚未配置有效的模型网关 Base URL，请在右侧边栏「AI 模型网关」中完成设置。");
+    throw Error("No valid model gateway Base URL configured. Set it up in AI Model Gateway.");
   }
   if (config.requiresKey && !config.apiKey) {
     const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
     throw Error(
-      `尚未配置 ${config.providerName} API 密钥。请在 Orca 右侧边栏打开「AI 模型网关」填入密钥（获取地址：${keysUrl}）。`,
+      `${config.providerName} API key is not configured. Open AI Model Gateway in the sidebar to add your key (${keysUrl}).`,
     );
   }
   const chosenModel = String(modelOverride || config.model || "").trim();
   if (!chosenModel) {
-    throw Error("未指定模型名称 (model)。");
+    throw Error("No model name specified.");
   }
   return chosenModel;
 }
@@ -387,7 +387,7 @@ async function streamGatewayChat(
   } catch (error) {
     if (signal?.aborted) throw error;
     throw Error(
-      `模型网关请求网络异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+      `Model gateway network error (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
   }
 
@@ -510,7 +510,7 @@ async function streamGatewayChat(
         if (!delta) continue;
         fullText += delta;
         if (fullText.length > 1024 * 1024) {
-          throw Error("模型网关流式响应超过 1 MB 上限，已中止。");
+          throw Error("Model gateway streaming response exceeded 1 MB limit and was aborted.");
         }
         lineBuffer += delta;
         onDelta?.(delta);
@@ -554,12 +554,12 @@ async function transcribeGatewayAudio(
   } = {},
 ) {
   if (!config.openaiBaseUrl) {
-    throw Error("尚未配置有效的模型网关 Base URL。");
+    throw Error("No valid model gateway Base URL configured.");
   }
   if (config.requiresKey && !config.apiKey) {
     const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
     throw Error(
-      `尚未配置 ${config.providerName} API 密钥（获取地址：${keysUrl}）。`,
+      `${config.providerName} API key is not configured (${keysUrl}).`,
     );
   }
   if (!Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) {
@@ -615,7 +615,7 @@ async function transcribeGatewayAudio(
   } catch (error) {
     if (signal?.aborted) throw error;
     throw Error(
-      `语音转写请求异常 (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
+      `Audio transcription request failed (${config.openaiBaseUrl}): ${error?.message || String(error)}`,
     );
   }
 
@@ -637,11 +637,11 @@ async function transcribeGatewayAudio(
     ) {
       const altHint =
         config.provider === "apivale"
-          ? "已自动切换浏览器语音或底部文字输入。"
-          : "已自动切换浏览器语音或底部文字输入（也可切换至支持 Whisper 的网关）。";
+          ? "Falling back to browser speech recognition or text input."
+          : "Falling back to browser speech recognition or text input (or switch to a Whisper-enabled gateway).";
       throw Object.assign(
         Error(
-          `当前网关 (${config.providerName}) 暂未开启 /audio/transcriptions 语音转写端点，${altHint}`,
+          `Gateway (${config.providerName}) does not expose /audio/transcriptions. ${altHint}`,
         ),
         { statusCode: response.status, unsupportedStt: true },
       );

@@ -1,4 +1,4 @@
-// Zero-build Orca native sidebar panel for Apivale (default) & third-party LLM gateways.
+// Zero-build GuiHand native sidebar panel for GuiHand (default) & third-party LLM gateways.
 // Default language: English (auto-switching to Chinese for zh* locales), with a header toggle.
 import {
   atom,
@@ -39,14 +39,16 @@ function detectDefaultLang(): Lang {
 
 const PROVIDER_LABELS: Record<Lang, Partial<Record<ProviderId, string>>> = {
   en: {
-    apivale: '⭐ Apivale Gateway (Recommended)',
+    apivale: '⭐ GuiHand Gateway (Recommended)',
+    'guihand-free': 'GuiHand Free (Ad-Supported)',
     deepseek: 'DeepSeek Official',
     openrouter: 'OpenRouter',
     ollama: 'Local Ollama (No API Key)',
     custom: 'Custom Endpoint (Base URL)'
   },
   zh: {
-    apivale: '⭐ Apivale 聚合网关 (推荐)',
+    apivale: '⭐ GuiHand 官方网关 (推荐)',
+    'guihand-free': 'GuiHand 免费档 (含赞助卡片)',
     deepseek: 'DeepSeek 官方',
     openrouter: 'OpenRouter',
     ollama: '本地 Ollama (免密钥)',
@@ -70,20 +72,20 @@ const I18N = {
     topUpBtn: (name: string) => `Top up (${name})`,
     card1Title: '1. Choose Provider',
     card1DescApivale:
-      'Recommended unified gateway: one API key for both OpenAI and native Claude Code protocols.',
+      'Recommended unified gateway: one gh_live_ key for OpenAI and native Claude Code protocols.',
     card1DescOther: 'Switch between mainstream providers or a custom compatible endpoint anytime.',
     providerLabel: 'AI Provider',
     getKeyBtn: (name: string, isApivale: boolean) =>
-      isApivale ? 'Get Apivale Key' : `Get ${name} Key`,
-    walletBtn: 'Balance & Top Up',
+      isApivale ? 'Get GuiHand Key' : `Get ${name} Key`,
+    walletBtn: 'Billing & Top Up',
     customOpenaiLabel: 'OpenAI-compatible Base URL',
-    customOpenaiPlaceholder: 'e.g. https://apivale.com/v1',
+    customOpenaiPlaceholder: 'e.g. https://api.guihand.com/v1',
     customAnthropicLabel: 'Anthropic native Base URL (optional, for Claude Code, no /v1)',
-    customAnthropicPlaceholder: 'e.g. https://apivale.com',
+    customAnthropicPlaceholder: 'e.g. https://api.guihand.com',
     card2Title: '2. API Key & Model',
     apiKeyLabel: 'API Key',
     apiKeyPlaceholderSaved: (masked: string) => `Saved securely (${masked}), leave blank to keep`,
-    apiKeyPlaceholderEmpty: 'Paste sk-... API key',
+    apiKeyPlaceholderEmpty: 'Paste gh_live_... API key',
     modelLabel: 'Default Model',
     activateBtn: 'Activate & Verify Connection',
     verifyingBtn: 'Verifying connection...',
@@ -93,15 +95,15 @@ const I18N = {
     refreshModelsBtn: 'Refresh /v1/models from gateway',
     compatTitle: 'Protocol compatibility notice',
     compatBody:
-      'This provider does not enable the native Anthropic protocol required by Claude Code. Switch to Apivale Gateway to drive Claude Code, Codex, OpenCode, and the Chrome extension with one key.',
-    card3Title: '3. Connect Orca Agents',
+      'This provider does not enable the native Anthropic protocol required by Claude Code. Switch to GuiHand Gateway to drive Claude Code, Codex, OpenCode, and the Chrome extension with one key.',
+    card3Title: '3. Connect GuiHand Agents',
     card3Desc:
-      'Configure once to power Orca chat, the cross-model MCP tool (llm_chat), and desktop/browser workflows.',
+      'Configure once to power GuiHand chat, the cross-model MCP tool (llm_chat), and desktop/browser workflows.',
     injectSwitch: 'Auto-inject on terminal launch (Codex / Claude / OpenCode)',
-    syncBtn: 'Sync as Orca Default Engine',
+    syncBtn: 'Sync as GuiHand Default Engine',
     restoreBtn: 'Restore Previous Config',
     syncHint: (name: string) =>
-      `Clicking "Sync as Orca Default Engine" backs up and updates local Codex, Claude Code, and OpenCode default configs. Any MCP client (including Antigravity and Bots) can also call ${name} models via llm_chat.`
+      `Clicking "Sync as GuiHand Default Engine" backs up and updates local Codex, Claude Code, and OpenCode default configs. Any MCP client (including Antigravity and Bots) can also call ${name} models via llm_chat.`
   },
   zh: {
     langToggle: 'EN',
@@ -116,20 +118,20 @@ const I18N = {
     quotaBody: (name: string) => `当前 ${name} 账户余额不足，充值后即可立即恢复调用。`,
     topUpBtn: (name: string) => `前往充值 (${name})`,
     card1Title: '1. 选择模型供应商',
-    card1DescApivale: '官方推荐聚合网关：单一密钥同时支持 OpenAI 与 Claude Code 原生协议。',
+    card1DescApivale: '官方推荐统一网关：单一 gh_live_ 密钥同时支持 OpenAI 与 Claude Code 原生协议。',
     card1DescOther: '可随时切换主流第三方接口或自定义网关。',
     providerLabel: 'AI 供应商',
     getKeyBtn: (name: string, isApivale: boolean) =>
-      isApivale ? '获取 Apivale 密钥' : `获取 ${name} 密钥`,
+      isApivale ? '获取 GuiHand 密钥' : `获取 ${name} 密钥`,
     walletBtn: '余额与充值',
     customOpenaiLabel: 'OpenAI 兼容 Base URL',
-    customOpenaiPlaceholder: '例如 https://apivale.com/v1',
+    customOpenaiPlaceholder: '例如 https://api.guihand.com/v1',
     customAnthropicLabel: 'Anthropic 原生 Base URL（选填，驱动 Claude Code，勿带 /v1）',
-    customAnthropicPlaceholder: '例如 https://apivale.com',
+    customAnthropicPlaceholder: '例如 https://api.guihand.com',
     card2Title: '2. 填入密钥与选择模型',
     apiKeyLabel: 'API 密钥 (API Key)',
     apiKeyPlaceholderSaved: (masked: string) => `已加密保存 (${masked})，留空保持不变`,
-    apiKeyPlaceholderEmpty: '粘贴 sk-... 密钥',
+    apiKeyPlaceholderEmpty: '粘贴 gh_live_... 密钥',
     modelLabel: '默认主力模型',
     activateBtn: '一键激活并验证连接',
     verifyingBtn: '正在验证连接...',
@@ -139,14 +141,14 @@ const I18N = {
     refreshModelsBtn: '从网关刷新 /v1/models 列表',
     compatTitle: '跨协议兼容提示',
     compatBody:
-      '当前供应商未开启 Anthropic 原生协议，无法直接驱动 Claude Code。切换至「Apivale 官方聚合网关」可用同一密钥跨协议驱动 Claude Code、Codex、OpenCode 与 Chrome 扩展。',
-    card3Title: '3. 接管 Orca 智能体',
-    card3Desc: '填一次密钥，同时打通 Orca 主对话、MCP 跨模型工具 (llm_chat) 与内置 Chrome 扩展。',
+      '当前供应商未开启 Anthropic 原生协议，无法直接驱动 Claude Code。切换至「GuiHand 官方网关」可用同一密钥跨协议驱动 Claude Code、Codex、OpenCode 与 Chrome 扩展。',
+    card3Title: '3. 接管 GuiHand 智能体',
+    card3Desc: '填一次密钥，同时打通 GuiHand 主对话、MCP 跨模型工具 (llm_chat) 与内置 Chrome 扩展。',
     injectSwitch: '终端启动自动注入 (Codex / Claude / OpenCode)',
-    syncBtn: '同步为 Orca 默认引擎',
+    syncBtn: '同步为 GuiHand 默认引擎',
     restoreBtn: '恢复原默认配置',
     syncHint: (name: string) =>
-      `点击「同步为 Orca 默认引擎」会自动备份并写入本机 Codex、Claude Code 与 OpenCode 的「系统默认」配置；在任意会话（含 Antigravity 与 Bot）中也可直接通过 MCP 工具 llm_chat 调用 ${name} 模型。`
+      `点击「同步为 GuiHand 默认引擎」会自动备份并写入本机 Codex、Claude Code 与 OpenCode 的「系统默认」配置；在任意会话（含 Antigravity 与 Bot）中也可直接通过 MCP 工具 llm_chat 调用 ${name} 模型。`
   }
 } as const
 

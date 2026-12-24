@@ -1136,10 +1136,10 @@ test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and A
     provider: "apivale",
     apiKey: "sk-apivale-secret-9999",
   });
-  assert.equal(cfg.openaiBaseUrl, "https://apivale.com/v1");
-  assert.equal(cfg.anthropicBaseUrl, "https://apivale.com");
-  assert.equal(cfg.keysUrl, "https://apivale.com/keys");
-  assert.equal(cfg.walletUrl, "https://apivale.com/wallet");
+  assert.equal(cfg.openaiBaseUrl, "https://api.guihand.com/v1");
+  assert.equal(cfg.anthropicBaseUrl, "https://api.guihand.com");
+  assert.equal(cfg.keysUrl, "https://guihand.com/settings/apikeys");
+  assert.equal(cfg.walletUrl, "https://guihand.com/pricing");
   assert.deepEqual(cfg.recommendedModels, [
     "deepseek-v4.1-flash",
     "glm-5.3-flash",
@@ -1228,7 +1228,7 @@ test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and A
   assert.equal(
     (quotaRes.result.content[0].text.match(/https:\/\/[^\s）)]+/g) || []).some((u) => {
       const parsed = new URL(u);
-      return parsed.origin === "https://apivale.com" && parsed.pathname === "/wallet";
+      return parsed.origin === "https://guihand.com" && parsed.pathname === "/pricing";
     }),
     true,
   );

@@ -4,55 +4,53 @@
       <stop offset="0%" stop-color="#19233d"/>
       <stop offset="100%" stop-color="#090d1a"/>
     </linearGradient>
-    <radialGradient id="gh-glow" cx="64" cy="68" r="56" gradientUnits="userSpaceOnUse">
+    <radialGradient id="gh-glow" cx="64" cy="68" r="58" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.22"/>
       <stop offset="65%" stop-color="#f59e0b" stop-opacity="0.06"/>
       <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="gh-hand" x1="40" y1="16" x2="92" y2="112" gradientUnits="userSpaceOnUse">
+    <linearGradient id="gh-hand" x1="22" y1="12" x2="106" y2="118" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#fef08a"/>
-      <stop offset="32%" stop-color="#facc15"/>
+      <stop offset="28%" stop-color="#facc15"/>
       <stop offset="68%" stop-color="#fbbf24"/>
       <stop offset="100%" stop-color="#ea8c00"/>
     </linearGradient>
     <linearGradient id="gh-border" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.52"/>
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.56"/>
       <stop offset="50%" stop-color="#475569" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.40"/>
     </linearGradient>
+    <radialGradient id="gh-b1-pulse" cx="42.6" cy="36.2" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a" stop-opacity="0.58"/>
+      <stop offset="50%" stop-color="#fbbf24" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-
-  <!-- Rounded square badge -->
   <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#gh-bg)"/>
   <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#gh-glow)"/>
   <rect x="3" y="3" width="122" height="122" rx="27" fill="none" stroke="url(#gh-border)" stroke-width="2"/>
+  <circle cx="42.6" cy="36.2" r="22" fill="url(#gh-b1-pulse)"/>
+  <circle cx="42.6" cy="36.2" r="14.2" fill="none" stroke="#fef08a" stroke-opacity="0.80" stroke-width="2.2" stroke-dasharray="18 7 16 7" stroke-linecap="round"/>
+  <circle cx="42.6" cy="36.2" r="20.8" fill="none" stroke="#fbbf24" stroke-opacity="0.30" stroke-width="1.5"/>
+  <g transform="translate(15.0, 9.0) scale(0.84) rotate(-25 66 72)" fill="url(#gh-hand)">
+    <!-- Index finger: distal (upper) tapered phalanx -->
+    <path d="M 46.8 25.0 C 46.8 20.2 49.0 16.5 52.0 16.5 C 55.0 16.5 57.2 20.2 57.2 25.0 L 58.2 38.2 C 58.3 39.6 57.2 40.8 55.8 40.8 L 48.2 40.8 C 46.8 40.8 45.7 39.6 45.8 38.2 Z"/>
+    <!-- Index finger: proximal (lower) sleek phalanx -->
+    <path d="M 45.8 45.4 C 45.8 44.3 46.7 43.4 47.8 43.4 L 56.2 43.4 C 57.3 43.4 58.2 44.3 58.2 45.4 L 58.8 62.0 C 58.8 63.4 57.7 64.5 56.3 64.5 L 47.7 64.5 C 46.3 64.5 45.2 63.4 45.2 62.0 Z"/>
 
-  <!-- Seamless unified warm-amber raised hand -->
-  <g fill="url(#gh-hand)">
-    <!-- Index finger -->
-    <rect x="42.5" y="24" width="11.5" height="44" rx="5.75"/>
-    <!-- Middle finger -->
-    <rect x="58.5" y="17" width="11.5" height="48" rx="5.75"/>
-    <!-- Ring finger -->
-    <rect x="74.5" y="22.5" width="11.5" height="45" rx="5.75"/>
-    <!-- Pinky finger -->
-    <rect x="90.5" y="34" width="10.5" height="39" rx="5.25"/>
-    <!-- Thumb (angled cleanly from lower-left palm) -->
-    <path d="M 30.8 54.5 A 6.6 6.6 0 0 0 21.8 63.8 L 43 93.2 A 9 9 0 0 0 56 81.8 Z"/>
-    <!-- Organic sculpted palm & heel -->
-    <path d="
-      M 42.5 55.5
-      Q 42.5 52.5 48.5 52.5
-      L 93.5 52.5
-      Q 101 52.5 101 60.5
-      L 101 76.5
-      C 101 97.5 87.8 110 69.8 110
-      C 53.5 110 42.5 99 42.5 82
-      Z
-    "/>
+    <!-- Middle curled finger: slender sculpted facet -->
+    <path d="M 62.8 49.2 C 62.8 45.6 65.2 42.8 68.4 42.8 C 71.6 42.8 74.0 45.6 74.0 49.2 L 73.6 63.2 C 73.6 64.6 72.5 65.6 71.1 65.6 L 65.7 65.6 C 64.3 65.6 63.2 64.6 63.2 63.2 Z"/>
+
+    <!-- Ring curled finger: gracefully stepped shorter -->
+    <path d="M 78.2 53.2 C 78.2 49.9 80.5 47.4 83.4 47.4 C 86.3 47.4 88.6 49.9 88.6 53.2 L 88.2 65.8 C 88.2 67.2 87.1 68.2 85.7 68.2 L 81.1 68.2 C 79.7 68.2 78.6 67.2 78.6 65.8 Z"/>
+
+    <!-- Pinky curled finger: slim delicate outer edge -->
+    <path d="M 92.8 59.8 C 92.8 56.9 94.8 54.6 97.4 54.6 C 100.0 54.6 102.0 56.9 102.0 59.8 L 101.6 71.0 C 101.6 72.3 100.5 73.4 99.2 73.4 L 95.4 73.4 C 94.1 73.4 93.0 72.3 93.0 71.0 Z"/>
+
+    <!-- Sleek angular thumb poised from lower-left palm -->
+    <path d="M 32.2 65.2 C 29.4 66.8 28.6 70.6 30.4 73.6 L 40.4 91.0 C 41.2 92.4 43.0 92.8 44.4 92.0 L 46.2 90.8 C 47.5 90.0 47.9 88.3 47.2 86.9 L 41.0 69.8 C 39.6 65.8 35.4 63.4 32.2 65.2 Z"/>
+
+    <!-- Sculpted lean mechanical palm (chamfered trapezoidal ergonomics, sleek heel!) -->
+    <path d="M 48.2 69.0 L 89.2 74.2 C 96.4 75.1 101.4 80.2 101.4 87.2 L 101.4 89.8 C 101.4 106.4 88.8 119.2 72.2 119.2 C 56.4 119.2 46.6 107.6 46.6 91.4 L 46.6 71.2 C 46.6 69.8 47.2 68.9 48.2 69.0 Z"/>
   </g>
-
-  <!-- Subtle dark crease lines separating thumb & palm depth -->
-  <path d="M 46.2 76.5 C 49.4 81.5 50.2 87 48.4 92" fill="none" stroke="#92400e" stroke-opacity="0.22" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M 55.5 76.5 C 63 72.5 74 71.5 85 73.5" fill="none" stroke="#92400e" stroke-opacity="0.1" stroke-width="2" stroke-linecap="round"/>
 </svg>

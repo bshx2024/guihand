@@ -39,8 +39,7 @@
     "ai-agent",
     "orca",
     "claude-code",
-    "codex",
-    "apivale"
+    "codex"
   ],
   "scripts": {
     "mcp": "node bin/guihand.js",

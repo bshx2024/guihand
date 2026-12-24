@@ -1,14 +1,17 @@
-// Multi-provider AI gateway configuration & preset catalog (default: Apivale).
+// Multi-provider AI gateway configuration & preset catalog (default: GuiHand).
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createSecretStore } = require("./keychain");
 const { assertNotSymlink, writePrivateFileAtomic } = require("../headless/fs-security");
 
-const APIVALE_KEYS_URL = "https://apivale.com/keys";
-const APIVALE_WALLET_URL = "https://apivale.com/wallet";
 const GUIHAND_HOME_URL = "https://guihand.com";
+const GUIHAND_KEYS_URL = "https://guihand.com/settings/apikeys";
+const GUIHAND_WALLET_URL = "https://guihand.com/pricing";
 const GUIHAND_FREE_DEFAULT_BASE_URL = "https://api.guihand.com";
+// Backward-compatible aliases kept for internal callers/tests.
+const APIVALE_KEYS_URL = GUIHAND_KEYS_URL;
+const APIVALE_WALLET_URL = GUIHAND_WALLET_URL;
 const APIVALE_PINNED_MODELS = [
   "deepseek-v4.1-flash",
   "glm-5.3-flash",
@@ -22,36 +25,36 @@ const GUIHAND_FREE_MODELS = [
 const PROVIDERS = {
   apivale: {
     id: "apivale",
-    name: "Apivale",
-    label: "⭐ Apivale 聚合网关 (推荐)",
-    openaiBaseUrl: "https://apivale.com/v1",
-    anthropicBaseUrl: "https://apivale.com",
+    name: "GuiHand",
+    label: "⭐ GuiHand Gateway (Recommended)",
+    openaiBaseUrl: `${GUIHAND_FREE_DEFAULT_BASE_URL}/v1`,
+    anthropicBaseUrl: GUIHAND_FREE_DEFAULT_BASE_URL,
     supportsAnthropic: true,
     requiresKey: true,
     supportsAds: false,
-    keysUrl: APIVALE_KEYS_URL,
-    walletUrl: APIVALE_WALLET_URL,
+    keysUrl: GUIHAND_KEYS_URL,
+    walletUrl: GUIHAND_WALLET_URL,
     defaultModel: "deepseek-v4.1-flash",
     recommendedModels: APIVALE_PINNED_MODELS,
   },
   "guihand-free": {
     id: "guihand-free",
     name: "GuiHand Free",
-    label: "GuiHand 免费档 (含赞助卡片)",
+    label: "GuiHand Free (Ad-Supported)",
     openaiBaseUrl: `${GUIHAND_FREE_DEFAULT_BASE_URL}/v1`,
     anthropicBaseUrl: GUIHAND_FREE_DEFAULT_BASE_URL,
     supportsAnthropic: true,
     requiresKey: true,
     supportsAds: true,
     keysUrl: GUIHAND_HOME_URL,
-    walletUrl: APIVALE_WALLET_URL,
+    walletUrl: GUIHAND_WALLET_URL,
     defaultModel: "deepseek-v4.1-flash",
     recommendedModels: GUIHAND_FREE_MODELS,
   },
   deepseek: {
     id: "deepseek",
     name: "DeepSeek",
-    label: "DeepSeek 官方",
+    label: "DeepSeek Official",
     openaiBaseUrl: "https://api.deepseek.com/v1",
     anthropicBaseUrl: "https://api.deepseek.com/anthropic",
     supportsAnthropic: true,
@@ -81,7 +84,7 @@ const PROVIDERS = {
   ollama: {
     id: "ollama",
     name: "Ollama",
-    label: "本地 Ollama (免密钥)",
+    label: "Local Ollama (No API Key)",
     openaiBaseUrl: "http://127.0.0.1:11434/v1",
     anthropicBaseUrl: "",
     supportsAnthropic: false,
@@ -94,7 +97,7 @@ const PROVIDERS = {
   custom: {
     id: "custom",
     name: "Custom",
-    label: "自定义接口 (Custom URL)",
+    label: "Custom Endpoint (Base URL)",
     openaiBaseUrl: "",
     anthropicBaseUrl: "",
     supportsAnthropic: false,
@@ -433,6 +436,8 @@ module.exports = {
   APIVALE_WALLET_URL,
   APIVALE_PINNED_MODELS,
   GUIHAND_HOME_URL,
+  GUIHAND_KEYS_URL,
+  GUIHAND_WALLET_URL,
   GUIHAND_FREE_DEFAULT_BASE_URL,
   GUIHAND_FREE_MODELS,
   PROVIDERS,

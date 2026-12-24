@@ -57,7 +57,7 @@ test("gateway client sends X-Request-Id, X-Guihand-Client, propagates abort, and
       assert.equal(err.quotaExhausted, true);
       assert.equal(err.errorCode, "ad_lease_required");
       assert.equal(err.requestId, "req_srv_001");
-      assert.match(err.message, /apivale\.com\/wallet/);
+      assert.match(err.message, /guihand\.com\/pricing/);
       return true;
     },
   );
