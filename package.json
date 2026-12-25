@@ -1,6 +1,6 @@
 {
   "name": "guihand",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "commonjs",
   "description": "GuiHand — Native GUI hands across Desktop & Chrome for coding agents, with built-in multi-provider AI gateway.",
   "homepage": "https://guihand.com",

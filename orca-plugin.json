@@ -5,7 +5,7 @@
   "publisher": "guihand",
   "id": "guihand",
   "name": "GuiHand",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "icon": "extension/icons/icon128.png",
   "license": "MIT",
   "description": "Native GUI hands across Desktop & Chrome for coding agents, with built-in GuiHand & custom LLM gateway.",
@@ -68,7 +68,9 @@
       {
         "name": "guihand",
         "command": "node",
-        "args": ["bin/guihand.js"]
+        "args": [
+          "bin/guihand.js"
+        ]
       }
     ]
   }
