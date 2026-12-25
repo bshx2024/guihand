@@ -2,6 +2,7 @@
   "manifestVersion": 2,
   "execution": "trusted-worker",
   "pluginApi": 1,
+  "publisher": "guihand",
   "id": "guihand",
   "name": "GuiHand",
   "version": "0.2.0",
