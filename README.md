@@ -6,11 +6,11 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**[guihand.com](https://guihand.com)** · Powered by **[Apivale](https://apivale.com)** · **[中文使用指南 (Chinese Guide)](./README.zh-CN.md)** · **[Security Policy](./SECURITY.md)** · **[Changelog](./CHANGELOG.md)**
+**[guihand.com](https://guihand.com)** · Powered by **[GuiHand Gateway](https://guihand.com/pricing)** · **[中文使用指南 (Chinese Guide)](./README.zh-CN.md)** · **[Security Policy](./SECURITY.md)** · **[Changelog](./CHANGELOG.md)**
 
 **GuiHand** gives CLI & IDE coding agents (Orca, T3 Code, Claude Code, Codex, OpenCode, Antigravity, Cursor) silky-smooth, token-efficient **native GUI hands** across Desktop OS applications and your logged-in Chrome browser — plus a one-click multi-protocol **AI Model Gateway**:
 
-1. **AI Model Gateway (`AI Model Gateway` sidebar panel + status bar + launch hook)** — Pre-configured with **[Apivale](https://apivale.com)** (unified OpenAI `/v1` + native Claude Code Anthropic `/v1/messages` cross-protocol gateway), while also supporting DeepSeek, OpenRouter, local Ollama, and any custom OpenAI/Anthropic-compatible endpoint.
+1. **AI Model Gateway (`AI Model Gateway` sidebar panel + status bar + launch hook)** — Pre-configured with **[GuiHand Gateway](https://guihand.com/settings/apikeys)** (unified OpenAI `/v1` + native Claude Code Anthropic `/v1/messages` cross-protocol gateway via `gh_live_` API keys), while also supporting DeepSeek, OpenRouter, local Ollama, and any custom OpenAI/Anthropic-compatible endpoint.
 2. **Native Desktop Automation (`desktop_*`)** — Multi-monitor UI Automation (UIA) control tree, dialog prompt extraction, cropped screen capture, and verified native input driver with human-takeover protection.
 3. **Chrome DOM Automation (`browser_*`)** — Bundled Chrome extension ([`extension/`](./extension)) + zero-dependency `3010` WebSocket bridge with isolated background tabs (`active: false`) and automatic port detection/reuse.
 
@@ -117,12 +117,12 @@ args = ["-y", "guihand"]
 ### Step 3: 1-Click Third-Party AI Models in Orca (Optional)
 
 1. Click the **⚡ lightning icon (`AI Model Gateway`)** on Orca's right sidebar (or click the bottom status bar indicator).
-2. Keep the default recommended provider **`⭐ Apivale Gateway (Recommended)`** (or switch to DeepSeek, OpenRouter, Ollama, or Custom Endpoint):
-   - Click **Get Apivale Key** (`https://apivale.com/keys`) to copy your `sk-...` key;
-   - Click **Balance & Top Up** (`https://apivale.com/wallet`) anytime to check quota or top up.
-3. Paste your `sk-...` key, pick a model (top pinned defaults: `deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen3.8-max`), and click **Activate & Verify Connection**.
+2. Keep the default recommended provider **`⭐ GuiHand Gateway (Recommended)`** (or switch to DeepSeek, OpenRouter, Ollama, or Custom Endpoint):
+   - Click **Get GuiHand Key** (`https://guihand.com/settings/apikeys`) to create your `gh_live_...` key;
+   - Click **Balance & Top Up** (`https://guihand.com/pricing`) anytime to check quota or top up.
+3. Paste your `gh_live_...` (or provider) key, pick a model (top pinned defaults: `deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen3.8-max`), and click **Activate & Verify Connection**.
 4. **One key powers both agent surfaces automatically** (the Chrome extension never touches your API key):
-   - **Orca Terminal & Main Chat Agents (`Codex` / `Claude Code` / `OpenCode`)**: `agent.launch.before` automatically injects `OPENAI_BASE_URL=https://apivale.com/v1` and `ANTHROPIC_BASE_URL=https://apivale.com` (no trailing `/v1`, preventing `/v1/v1/messages` 404s) into local terminal launches. Click **Sync as Orca Default Engine** to write local default configs with automatic backup and 1-click **Restore Previous Config**.
+   - **Desktop Terminal & Main Chat Agents (`Codex` / `Claude Code` / `OpenCode`)**: `agent.launch.before` automatically injects `OPENAI_BASE_URL=https://api.guihand.com/v1` and `ANTHROPIC_BASE_URL=https://api.guihand.com` (no trailing `/v1`, preventing `/v1/v1/messages` 404s) into local terminal launches. Click **Sync as Default Engine** to write local default configs with automatic backup and 1-click **Restore Previous Config**.
    - **Any Agent / Bot via MCP (`llm_chat` & `llm_status`)**: Call third-party models (including multimodal desktop screenshot analysis via `includeScreenshot: true`) from inside Antigravity, Bots, or any MCP client.
 
 ---

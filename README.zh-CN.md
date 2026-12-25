@@ -1,6 +1,6 @@
 # GuiHand 用户使用指南
 
-**[guihand.com](https://guihand.com)** · 由 **[Apivale](https://apivale.com)** 提供默认网关支持 · **[English README](./README.md)**
+**[guihand.com](https://guihand.com)** · 由 **[GuiHand 官方网关](https://guihand.com/pricing)** 提供默认支持 · **[English README](./README.md)**
 
 **GuiHand** 为 CLI 与 IDE 编程助手（Orca、Claude Code、Codex、OpenCode、Antigravity、Cursor 等）提供低 Token 消耗的**原生桌面 GUI 操控（`desktop_*`）**、**已登录态 Chrome 后台自动化（`browser_*`）**，以及一键多协议 **AI 模型网关（`llm_*`）**。
 
@@ -112,12 +112,12 @@ args = ["-y", "guihand"]
 ## 四、第 3 步：在 Orca 中一键配置第三方 AI 模型网关（可选）
 
 1. 点击 Orca 右侧边栏的 **⚡ 闪电图标（`AI 模型网关`）**。
-2. 保持默认推荐的 **`⭐ Apivale 聚合网关 (推荐)`**（也可切换为 DeepSeek、OpenRouter、本地 Ollama 或自定义兼容接口）：
-   - 点击 **获取 Apivale 密钥**（`https://apivale.com/keys`）复制 `sk-...` 密钥；
-   - 点击 **余额与充值**（`https://apivale.com/wallet`）随时查看额度。
+2. 保持默认推荐的 **`⭐ GuiHand 官方网关 (推荐)`**（也可切换为 DeepSeek、OpenRouter、本地 Ollama 或自定义兼容接口）：
+   - 点击 **获取 GuiHand 密钥**（`https://guihand.com/settings/apikeys`）创建 `gh_live_...` 密钥；
+   - 点击 **余额与充值**（`https://guihand.com/pricing`）随时查看额度。
 3. 粘贴密钥并选择模型（默认置顶：`deepseek-v4.1-flash`、`glm-5.3-flash`、`qwen3.8-max`），点击 **一键激活并验证连接**。
 4. 激活后可同时驱动两端（Chrome 扩展仅负责本地配对与 DOM 桥接，不接触任何 API Key）：
-   - **Orca 终端与主对话代理（Codex / Claude Code / OpenCode）**：自动注入 `OPENAI_BASE_URL=https://apivale.com/v1` 与 `ANTHROPIC_BASE_URL=https://apivale.com`。
+   - **终端与主对话代理（Codex / Claude Code / OpenCode）**：自动注入 `OPENAI_BASE_URL=https://api.guihand.com/v1` 与 `ANTHROPIC_BASE_URL=https://api.guihand.com`。
    - **MCP 工具（`llm_chat` / `llm_status`）**：支持在任意 MCP 客户端中调用第三方模型，并可附带桌面截图进行多模态视觉分析（`includeScreenshot: true`）。
 
 ---
