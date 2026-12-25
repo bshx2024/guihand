@@ -14,6 +14,7 @@ import type {
 import gatewayConfigMod from '../app/gateway/config.js'
 import gatewayClientMod from '../app/gateway/client.js'
 import agentSyncMod from '../app/gateway/agent-sync.js'
+import nativeInstallMod from '../app/native/install.js'
 
 const {
   PROVIDERS,
@@ -99,6 +100,26 @@ const {
   }
   hasAgentBackup: (opts?: { homeDir?: string; stateDir?: string }) => boolean
   detectInstalledAgents: () => { installed: string[]; missing: string[] }
+}
+
+const { installNativeHost } = nativeInstallMod as {
+  installNativeHost: (opts?: { stateDir?: string; extensionIds?: string }) => {
+    launcher: string
+    targets: Array<{ browser: string; location: string }>
+  }
+}
+
+function ensureNativeBridgeRegistered(): void {
+  try {
+    // Only register automatically when running from an unpacked filesystem plugin tree.
+    if (process.env.GUIHAND_SKIP_NATIVE_HOST_AUTOREG === '1') return
+    if (typeof installNativeHost !== 'function') return
+    installNativeHost({
+      extensionIds: process.env.GUIHAND_EXTENSION_IDS
+    })
+  } catch {
+    // Never block plugin boot on registry/permission edge cases (e.g. locked-down enterprise PCs).
+  }
 }
 
 const STORAGE_KEY = 'gateway_state'
@@ -659,8 +680,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  // Initialize cached state & status bar in the background on worker boot.
+  // Initialize cached state, native messaging bridge & status bar in the background on worker boot.
   void (async () => {
+    if (!(await isTestIsolated())) {
+      ensureNativeBridgeRegistered()
+    }
     await refreshWorkspaces()
     const { view } = await buildCurrentState()
     await refreshStatusBar(view)
