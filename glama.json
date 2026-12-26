@@ -1,0 +1,18 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "maintainers": ["bshx2024"],
+  "name": "guihand",
+  "description": "MIT-licensed Windows MCP and cross-platform computer use MCP server giving coding agents real logged-in Chrome tabs and UIA desktop control with zero global CLI hooks.",
+  "type": "mcp_server",
+  "transport": ["stdio"],
+  "keywords": [
+    "windows-mcp",
+    "computer-use",
+    "mcp",
+    "chrome",
+    "ui-automation",
+    "claude-code",
+    "codex",
+    "orca"
+  ]
+}
