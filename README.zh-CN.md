@@ -1,8 +1,18 @@
-# GuiHand 用户使用指南
+# GuiHand — 安全又灵巧的 Agent 双手，为省 Token 而设计
 
-**[guihand.com](https://guihand.com)** · 由 **[GuiHand 官方网关](https://guihand.com/pricing)** 提供默认支持 · **[English README](./README.md)**
+**[guihand.com](https://guihand.com)** · **[安全架构](https://guihand.com/security)** · **[安全策略](./SECURITY.md)** · **[English README](./README.md)** · **[变更日志](./CHANGELOG.md)**
 
-**GuiHand** 为 CLI 与 IDE 编程助手（Orca、Claude Code、Codex、OpenCode、Antigravity、Cursor 等）提供低 Token 消耗的**原生桌面 GUI 操控（`desktop_*`）**、**已登录态 Chrome 后台自动化（`browser_*`）**，以及一键多协议 **AI 模型网关（`llm_*`）**。
+**适配 Claude Code · Codex · Cursor · T3 Code · OpenCode · Antigravity · Orca**
+
+**安全又灵巧的 Agent 双手，为省 Token 而设计。** 一行轻量 MIT 开源 MCP（`npx -y guihand`），直连你已登录的 Chrome（后台标签不抢焦点）与原生桌面软件：**不注入全局 CLI hooks**、密码自动涂黑、高风险先确认、按 `Esc` 立刻急停。
+
+1. **原生桌面操控（`desktop_*`）**：无需安装 Chrome 扩展即可直接运行。提供零截图窗口列表、多屏 UIA 控件树、8×8 增量脏矩形截图（节省视觉 token）、敏感字段黑块遮罩、`dryRun: true` 预览、人工接管保护与 `Esc` 急停。
+2. **已登录态 Chrome 操控（`browser_*`）**：配套 Chrome 扩展（[`extension/`](./extension)）+ Native Messaging 原生通道（`com.guihand.bridge`，**默认零 TCP 端口**；可选 `127.0.0.1:3010` 回环 HMAC WebSocket fallback），支持 `active: false` 后台隔离标签页；随时可通过 `--uninstall-native-host` 或 `--revoke-all` 干净清理。
+3. **可选：内置 AI 模型网关（`llm_*` 与侧边栏面板）**：支持零成本 BYO Key（OpenAI / Anthropic / DeepSeek / OpenRouter / Ollama），也支持接入 **[GuiHand 官方网关](https://guihand.com/settings/apikeys)**（`gh_live_` 纯哈希密钥），开箱用于多模态截图视觉分析。
+
+> **平台支持说明：** 独立 MCP 支持 Windows、macOS、Linux（**Windows UIA 控件树最为完整**）；可选的 GuiHand 桌面端 ADE（基于 Orca）当前优先支持 **Windows x64**（macOS / Linux 敬请期待）。
+>
+> **信任边界与干净卸载：** 独立 `npx -y guihand` **不注入全局 CLI hooks、零遥测、免账号、无广告匹配**。仅在显式执行 `--install-native-host` 时注册 Chrome/Edge 原生通信宿主（可用 `--uninstall-native-host` 卸载）；可选的模型网关配置同步（`agent-sync`）默认不触发，且带自动备份与一键还原。独立的 GuiHand 桌面端 ADE 继承自 Orca 桌面架构（含其可选的 agent 状态 hooks 与广告赞助免费层），详见 [安全架构](https://guihand.com/security) 与 [SECURITY.md](./SECURITY.md)。
 
 ---
 
@@ -14,6 +24,14 @@
    npm install
    ```
    （用于安装原生 FFI 依赖 `koffi`。）
+
+### 30 秒只读首测（零副作用）
+
+完成第 1 步接入后，先用只读指令验证连通性（不会点击或输入任何内容）：
+
+> `调用 desktop_windows 列出我当前打开的窗口（不要点击任何按钮）。`
+
+执行动作前也可给 `desktop_act` / `desktop_click_control` 传入 `dryRun: true` 预览风险与目标坐标。
 
 ---
 

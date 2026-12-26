@@ -1,4 +1,4 @@
-# GuiHand — Native GUI Hands & AI Gateway for Coding Agents
+# GuiHand — Safe, Dexterous Hands — Token-Efficient by Design
 
 [![CI](https://github.com/bshx2024/guihand/actions/workflows/ci.yml/badge.svg)](https://github.com/bshx2024/guihand/actions/workflows/ci.yml)
 [![Security](https://github.com/bshx2024/guihand/actions/workflows/security.yml/badge.svg)](https://github.com/bshx2024/guihand/actions/workflows/security.yml)
@@ -6,13 +6,19 @@
 [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22.0.0-brightgreen.svg)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**[guihand.com](https://guihand.com)** · Powered by **[GuiHand Gateway](https://guihand.com/pricing)** · **[中文使用指南 (Chinese Guide)](./README.zh-CN.md)** · **[Security Policy](./SECURITY.md)** · **[Changelog](./CHANGELOG.md)**
+**[guihand.com](https://guihand.com)** · **[Security Architecture](https://guihand.com/security)** · **[Security Policy](./SECURITY.md)** · **[中文使用指南](./README.zh-CN.md)** · **[Changelog](./CHANGELOG.md)**
 
-**GuiHand** gives CLI & IDE coding agents (Orca, T3 Code, Claude Code, Codex, OpenCode, Antigravity, Cursor) silky-smooth, token-efficient **native GUI hands** across Desktop OS applications and your logged-in Chrome browser — plus a one-click multi-protocol **AI Model Gateway**:
+**For Claude Code · Codex · Cursor · T3 Code · OpenCode · Antigravity · Orca**
 
-1. **AI Model Gateway (`AI Model Gateway` sidebar panel + status bar + launch hook)** — Pre-configured with **[GuiHand Gateway](https://guihand.com/settings/apikeys)** (unified OpenAI `/v1` + native Claude Code Anthropic `/v1/messages` cross-protocol gateway via `gh_live_` API keys), while also supporting DeepSeek, OpenRouter, local Ollama, and any custom OpenAI/Anthropic-compatible endpoint.
-2. **Native Desktop Automation (`desktop_*`)** — Multi-monitor UI Automation (UIA) control tree, dialog prompt extraction, cropped screen capture, and verified native input driver with human-takeover protection.
-3. **Chrome DOM Automation (`browser_*`)** — Bundled Chrome extension ([`extension/`](./extension)) + zero-dependency `3010` WebSocket bridge with isolated background tabs (`active: false`) and automatic port detection/reuse.
+**Safe, dexterous hands — token-efficient by design.** Drive your already-logged-in Chrome in background tabs and native desktop apps via one lightweight MIT MCP (`npx -y guihand`) — **no global CLI hooks**, masked secrets, approval gates, and `Esc` emergency stop.
+
+1. **Native Desktop Automation (`desktop_*`)** — Works immediately with `npx -y guihand` (no Chrome extension required). Zero-screenshot window listings, multi-monitor UI Automation (UIA) control tree, 8×8 dirty-rect delta capture (saves vision tokens), dialog prompt extraction, sensitive-field black-box screenshot masking, `dryRun: true` previews, human-takeover protection, and `Esc` emergency stop.
+2. **Chrome DOM Automation (`browser_*`)** — Bundled Chrome extension ([`extension/`](./extension)) + Native Messaging (`com.guihand.bridge`, **zero open TCP ports by default**; optional loopback HMAC WebSocket fallback on `127.0.0.1:3010`) with isolated background tabs (`active: false`). Clean up anytime with `--uninstall-native-host` or `--revoke-all`.
+3. **Optional: Built-in AI Model Gateway (`llm_*` & sidebar panel)** — Bring your own OpenAI/Anthropic/DeepSeek/OpenRouter/Ollama key for free, or plug in **[GuiHand Gateway](https://guihand.com/settings/apikeys)** (`gh_live_` SHA-256 hashed keys) for turnkey multimodal screenshot analysis without wiring a separate VLM key.
+
+> **Platform Support:** The standalone MCP runs across Windows, macOS, and Linux (**deepest UIA control tree support is currently on Windows**). The optional GuiHand Desktop ADE (based on Orca) currently targets **Windows x64** (`macOS` & `Linux` coming soon).
+>
+> **Trust Boundary & Clean Footprint:** Standalone `npx -y guihand` installs **no global CLI hooks**, collects **zero telemetry**, requires **no account**, and performs **no ad matching**. Only explicitly running `--install-native-host` registers Chrome/Edge Native Messaging (removable via `--uninstall-native-host`), and optional gateway config sync (`agent-sync`) is strictly opt-in with automatic backup/restore. The separate GuiHand Desktop ADE client inherits Orca's desktop architecture (including its optional agent status hooks and sponsor-supported free tier) — see [Security Architecture](https://guihand.com/security) and [SECURITY.md](./SECURITY.md).
 
 ---
 
@@ -22,6 +28,14 @@
 
 - **Node.js `>= 22.0.0`** on `PATH` (check with `node -v`).
 - **From source**: run `npm install` once inside the repository to install the native FFI dependency (`koffi`).
+
+### Quick Safe First Check (Read-Only)
+
+After connecting `guihand` in Step 1 below, test with a **zero-risk read-only** prompt before letting the agent click or type:
+
+> `Call desktop_windows to list my open windows (do not click anything).`
+
+For dry-run previews before executing actions, `desktop_act` and `desktop_click_control` both accept `dryRun: true`.
 
 ---
 
