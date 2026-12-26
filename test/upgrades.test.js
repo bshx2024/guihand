@@ -393,7 +393,7 @@ test("maskPngBuffer, projectMasksToCapture, shot() and MCP tools black out passw
       crop: async () => "data:image/png;base64," + whitePng.toString("base64"),
     },
     gateway: {
-      getConfig: () => ({ provider: "apivale", isConfigured: true, hasApiKey: true }),
+      getConfig: () => ({ provider: "guihand", isConfigured: true, hasApiKey: true }),
       fetchModels: async () => ({ models: [] }),
       chat: async (_cfg, opts) => {
         llmReceivedImage = opts.imageDataUrl;

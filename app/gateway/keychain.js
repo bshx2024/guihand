@@ -314,7 +314,7 @@ function isRealDefaultStateDir(stateDir) {
   if (!stateDir) return false;
   if (process.env.GUIHAND_KEYCHAIN === "0") return false;
   if (process.env.GUIHAND_KEYCHAIN === "1") return true;
-  if (process.env.GUIHAND_STATE_DIR || process.env.OPENSKY_STATE_DIR) {
+  if (process.env.GUIHAND_STATE_DIR) {
     return false;
   }
   return path.resolve(stateDir) === path.resolve(path.join(os.homedir(), ".guihand"));

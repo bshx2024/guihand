@@ -269,7 +269,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const disk = loadStoredGatewayState()
     return {
-      provider: (disk.provider as ProviderId) || 'apivale',
+      provider: (disk.provider as ProviderId) || 'guihand',
       model: typeof disk.model === 'string' ? disk.model : undefined,
       customOpenaiBaseUrl:
         typeof disk.customOpenaiBaseUrl === 'string' ? disk.customOpenaiBaseUrl : undefined,
@@ -363,7 +363,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }> {
     const stored = await readStoredState()
     const provider: ProviderId =
-      stored.provider && PROVIDERS[stored.provider] ? stored.provider : 'apivale'
+      stored.provider && PROVIDERS[stored.provider] ? stored.provider : 'guihand'
     const apiKey = await readProviderKey(provider, stored)
     const cachedModels = stored.cachedModelsByProvider?.[provider] || []
 
@@ -472,7 +472,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     localWorkspaceIds.delete(payload.workspaceId)
   })
 
-  // Synchronous agent.launch.before hook: injects Apivale / selected gateway env into local terminal launches.
+  // Synchronous agent.launch.before hook: injects GuiHand / selected gateway env into local terminal launches.
   orca.hooks.on('agent.launch.before', (event, next) => {
     if (!event.workspaceId || !localWorkspaceIds.has(event.workspaceId)) {
       return undefined
@@ -507,7 +507,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('gateway.save', async (input: SaveGatewayInput, { signal }): Promise<GatewayActionResult> => {
     let state = await readStoredState()
     const provider: ProviderId =
-      input.provider && PROVIDERS[input.provider] ? input.provider : 'apivale'
+      input.provider && PROVIDERS[input.provider] ? input.provider : 'guihand'
     const providerChanged = state.provider && state.provider !== provider
 
     if (input.clearApiKey) {
@@ -620,7 +620,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       return {
         ok: false,
         message:
-          resolved.provider === 'apivale'
+          resolved.provider === 'guihand'
             ? `Please enter your GuiHand API key and activate first (${resolved.keysUrl}).`
             : 'Please enter a valid API key before syncing.',
         state: view

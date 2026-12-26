@@ -64,10 +64,10 @@ function readJsonOrEmpty(filePath) {
 }
 
 function sanitizeProviderTomlKey(providerId) {
-  const cleaned = String(providerId || "apivale")
+  const cleaned = String(providerId || "guihand")
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "_");
-  return cleaned || "apivale";
+  return cleaned || "guihand";
 }
 
 function sanitizeTomlBasicString(value, fallback = "") {

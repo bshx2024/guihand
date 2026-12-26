@@ -1,5 +1,5 @@
 // Shared typed contract between src/panel.tsx and src/worker.ts.
-export type ProviderId = 'apivale' | 'guihand-free' | 'deepseek' | 'openrouter' | 'ollama' | 'custom'
+export type ProviderId = 'guihand' | 'guihand-free' | 'deepseek' | 'openrouter' | 'ollama' | 'custom'
 
 export type ProviderOption = {
   id: ProviderId

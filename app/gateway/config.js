@@ -9,10 +9,7 @@ const GUIHAND_HOME_URL = "https://guihand.com";
 const GUIHAND_KEYS_URL = "https://guihand.com/settings/apikeys";
 const GUIHAND_WALLET_URL = "https://guihand.com/pricing";
 const GUIHAND_FREE_DEFAULT_BASE_URL = "https://api.guihand.com";
-// Backward-compatible aliases kept for internal callers/tests.
-const APIVALE_KEYS_URL = GUIHAND_KEYS_URL;
-const APIVALE_WALLET_URL = GUIHAND_WALLET_URL;
-const APIVALE_PINNED_MODELS = [
+const GUIHAND_PINNED_MODELS = [
   "deepseek-v4.1-flash",
   "glm-5.3-flash",
   "qwen3.8-max",
@@ -23,8 +20,8 @@ const GUIHAND_FREE_MODELS = [
 ];
 
 const PROVIDERS = {
-  apivale: {
-    id: "apivale",
+  guihand: {
+    id: "guihand",
     name: "GuiHand",
     label: "⭐ GuiHand Gateway (Recommended)",
     openaiBaseUrl: `${GUIHAND_FREE_DEFAULT_BASE_URL}/v1`,
@@ -35,7 +32,7 @@ const PROVIDERS = {
     keysUrl: GUIHAND_KEYS_URL,
     walletUrl: GUIHAND_WALLET_URL,
     defaultModel: "deepseek-v4.1-flash",
-    recommendedModels: APIVALE_PINNED_MODELS,
+    recommendedModels: GUIHAND_PINNED_MODELS,
   },
   "guihand-free": {
     id: "guihand-free",
@@ -110,11 +107,7 @@ const PROVIDERS = {
 };
 
 function defaultStateDir(homeDir = os.homedir()) {
-  return (
-    process.env.GUIHAND_STATE_DIR ||
-    process.env.OPENSKY_STATE_DIR ||
-    path.join(homeDir, ".guihand")
-  );
+  return process.env.GUIHAND_STATE_DIR || path.join(homeDir, ".guihand");
 }
 
 function gatewayConfigPath(stateDir = defaultStateDir()) {
@@ -182,8 +175,12 @@ function maskApiKey(key) {
   return `${s.slice(0, 5)}***${s.slice(-4)}`;
 }
 
+function normalizeProviderId(providerId) {
+  return PROVIDERS[providerId] ? providerId : "guihand";
+}
+
 function resolveGatewayConfig(stored = {}, env = process.env) {
-  const providerId = PROVIDERS[stored.provider] ? stored.provider : "apivale";
+  const providerId = normalizeProviderId(stored.provider);
   const preset = PROVIDERS[providerId];
 
   const freeBaseOverride =
@@ -196,8 +193,7 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
           stored.customOpenaiBaseUrl ||
             stored.openaiBaseUrl ||
             env.GUIHAND_OPENAI_BASE_URL ||
-            env.OPENSKY_OPENAI_BASE_URL ||
-            APIVALE_DEFAULT_OPENAI_URL(),
+            GUIHAND_DEFAULT_OPENAI_URL(),
         )
       : freeBaseOverride
         ? `${freeBaseOverride}/v1`
@@ -211,17 +207,15 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
   const supportsAnthropic = Boolean(anthropicBaseUrl);
 
   const envKey =
-    (providerId === "apivale" ? env.APIVALE_API_KEY : "") ||
     (providerId === "guihand-free" ? env.GUIHAND_SESSION_TOKEN : "") ||
     env.GUIHAND_API_KEY ||
-    env.OPENSKY_API_KEY ||
     "";
   const apiKey = String(stored.apiKey ?? envKey ?? "").trim();
 
   const model =
     String(stored.model || "").trim() ||
     preset.defaultModel ||
-    APIVALE_PINNED_MODELS[0];
+    GUIHAND_PINNED_MODELS[0];
 
   const injectOnLaunch =
     typeof stored.injectOnLaunch === "boolean" ? stored.injectOnLaunch : true;
@@ -256,8 +250,8 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
     model,
     recommendedModels: [...preset.recommendedModels],
     availableModels: mergedModels,
-    keysUrl: preset.keysUrl || APIVALE_KEYS_URL,
-    walletUrl: preset.walletUrl || APIVALE_WALLET_URL,
+    keysUrl: preset.keysUrl || GUIHAND_KEYS_URL,
+    walletUrl: preset.walletUrl || GUIHAND_WALLET_URL,
     injectOnLaunch,
     syncedAgents: Boolean(stored.syncedAgents),
     quotaExhausted: Boolean(stored.quotaExhausted),
@@ -269,44 +263,27 @@ function resolveGatewayConfig(stored = {}, env = process.env) {
   };
 }
 
-function APIVALE_DEFAULT_OPENAI_URL() {
-  return PROVIDERS.apivale.openaiBaseUrl;
+function GUIHAND_DEFAULT_OPENAI_URL() {
+  return PROVIDERS.guihand.openaiBaseUrl;
 }
 
 function providerSecretAccount(providerId) {
-  const id = PROVIDERS[providerId] ? providerId : "apivale";
+  const id = normalizeProviderId(providerId);
   return `api_key_${id}`;
 }
 
 function readRawGatewayJson(stateDir) {
-  let file = gatewayConfigPath(stateDir);
-  let isLegacy = false;
+  const file = gatewayConfigPath(stateDir);
   try {
-    if (
-      !fs.existsSync(file) &&
-      !process.env.GUIHAND_STATE_DIR &&
-      !process.env.OPENSKY_STATE_DIR &&
-      stateDir === path.join(os.homedir(), ".guihand")
-    ) {
-      const legacyFile = path.join(
-        os.homedir(),
-        ".opensky-desktop",
-        "gateway.json",
-      );
-      if (fs.existsSync(legacyFile)) {
-        file = legacyFile;
-        isLegacy = true;
-      }
-    }
-    if (!fs.existsSync(file)) return { data: {}, file, isLegacy };
+    if (!fs.existsSync(file)) return { data: {}, file, isLegacy: false };
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
     const data =
       parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? parsed
         : {};
-    return { data, file, isLegacy };
+    return { data, file, isLegacy: false };
   } catch {
-    return { data: {}, file, isLegacy };
+    return { data: {}, file, isLegacy: false };
   }
 }
 
@@ -321,7 +298,7 @@ function loadStoredGatewayState({
 } = {}) {
   const store = secretStore || createSecretStore({ stateDir });
   const { data, isLegacy } = readRawGatewayJson(stateDir);
-  const providerId = PROVIDERS[data.provider] ? data.provider : "apivale";
+  const providerId = normalizeProviderId(data.provider);
   const account = providerSecretAccount(providerId);
 
   // Transparently migrate any legacy plaintext apiKey out of gateway.json into OS Keychain.
@@ -355,9 +332,7 @@ function saveStoredGatewayState(
   const cleanCurrent = { ...currentRaw };
   delete cleanCurrent.apiKey;
 
-  const nextProvider = PROVIDERS[patch.provider ?? cleanCurrent.provider]
-    ? patch.provider ?? cleanCurrent.provider
-    : "apivale";
+  const nextProvider = normalizeProviderId(patch.provider ?? cleanCurrent.provider);
   const account = providerSecretAccount(nextProvider);
 
   const cleanPatch = { ...patch };
@@ -432,15 +407,14 @@ function buildLaunchEnv(config, agentName = "", existingEnv = {}) {
 }
 
 module.exports = {
-  APIVALE_KEYS_URL,
-  APIVALE_WALLET_URL,
-  APIVALE_PINNED_MODELS,
   GUIHAND_HOME_URL,
   GUIHAND_KEYS_URL,
   GUIHAND_WALLET_URL,
+  GUIHAND_PINNED_MODELS,
   GUIHAND_FREE_DEFAULT_BASE_URL,
   GUIHAND_FREE_MODELS,
   PROVIDERS,
+  normalizeProviderId,
   defaultStateDir,
   gatewayConfigPath,
   normalizeOpenaiBaseUrl,

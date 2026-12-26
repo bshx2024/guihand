@@ -39,7 +39,7 @@ function detectDefaultLang(): Lang {
 
 const PROVIDER_LABELS: Record<Lang, Partial<Record<ProviderId, string>>> = {
   en: {
-    apivale: '⭐ GuiHand Gateway (Recommended)',
+    guihand: '⭐ GuiHand Gateway (Recommended)',
     'guihand-free': 'GuiHand Free (Ad-Supported)',
     deepseek: 'DeepSeek Official',
     openrouter: 'OpenRouter',
@@ -47,7 +47,7 @@ const PROVIDER_LABELS: Record<Lang, Partial<Record<ProviderId, string>>> = {
     custom: 'Custom Endpoint (Base URL)'
   },
   zh: {
-    apivale: '⭐ GuiHand 官方网关 (推荐)',
+    guihand: '⭐ GuiHand 官方网关 (推荐)',
     'guihand-free': 'GuiHand 免费档 (含赞助卡片)',
     deepseek: 'DeepSeek 官方',
     openrouter: 'OpenRouter',
@@ -71,12 +71,12 @@ const I18N = {
       `Your ${name} account balance is low. Top up to resume requests immediately.`,
     topUpBtn: (name: string) => `Top up (${name})`,
     card1Title: '1. Choose Provider',
-    card1DescApivale:
+    card1DescGuiHand:
       'Recommended unified gateway: one gh_live_ key for OpenAI and native Claude Code protocols.',
     card1DescOther: 'Switch between mainstream providers or a custom compatible endpoint anytime.',
     providerLabel: 'AI Provider',
-    getKeyBtn: (name: string, isApivale: boolean) =>
-      isApivale ? 'Get GuiHand Key' : `Get ${name} Key`,
+    getKeyBtn: (name: string, isGuiHand: boolean) =>
+      isGuiHand ? 'Get GuiHand Key' : `Get ${name} Key`,
     walletBtn: 'Billing & Top Up',
     customOpenaiLabel: 'OpenAI-compatible Base URL',
     customOpenaiPlaceholder: 'e.g. https://api.guihand.com/v1',
@@ -118,11 +118,11 @@ const I18N = {
     quotaBody: (name: string) => `当前 ${name} 账户余额不足，充值后即可立即恢复调用。`,
     topUpBtn: (name: string) => `前往充值 (${name})`,
     card1Title: '1. 选择模型供应商',
-    card1DescApivale: '官方推荐统一网关：单一 gh_live_ 密钥同时支持 OpenAI 与 Claude Code 原生协议。',
+    card1DescGuiHand: '官方推荐统一网关：单一 gh_live_ 密钥同时支持 OpenAI 与 Claude Code 原生协议。',
     card1DescOther: '可随时切换主流第三方接口或自定义网关。',
     providerLabel: 'AI 供应商',
-    getKeyBtn: (name: string, isApivale: boolean) =>
-      isApivale ? '获取 GuiHand 密钥' : `获取 ${name} 密钥`,
+    getKeyBtn: (name: string, isGuiHand: boolean) =>
+      isGuiHand ? '获取 GuiHand 密钥' : `获取 ${name} 密钥`,
     walletBtn: '余额与充值',
     customOpenaiLabel: 'OpenAI 兼容 Base URL',
     customOpenaiPlaceholder: '例如 https://api.guihand.com/v1',
@@ -152,7 +152,7 @@ const I18N = {
   }
 } as const
 
-const APIVALE_RECOMMENDED_MODELS = new Set([
+const GUIHAND_RECOMMENDED_MODELS = new Set([
   'deepseek-v4.1-flash',
   'glm-5.3-flash',
   'qwen3.8-max'
@@ -379,7 +379,7 @@ export default function Panel() {
     )
   }
 
-  const isApivale = state.provider === 'apivale'
+  const isGuiHand = state.provider === 'guihand'
   const isCustom = state.provider === 'custom'
 
   const badgeTone = !state.isConfigured
@@ -400,7 +400,7 @@ export default function Panel() {
 
   const modelOptions = state.availableModels.map((m) => ({
     value: m,
-    label: isApivale && APIVALE_RECOMMENDED_MODELS.has(m) ? tr.recommendedTag(m) : m
+    label: isGuiHand && GUIHAND_RECOMMENDED_MODELS.has(m) ? tr.recommendedTag(m) : m
   }))
 
   return (
@@ -441,7 +441,7 @@ export default function Panel() {
 
       <Card
         title={tr.card1Title}
-        description={isApivale ? tr.card1DescApivale : tr.card1DescOther}
+        description={isGuiHand ? tr.card1DescGuiHand : tr.card1DescOther}
       >
         <Stack gap="sm">
           <Select
@@ -462,7 +462,7 @@ export default function Panel() {
                   icon="open-external"
                   onPress={() => void shell.openExternal(state.keysUrl)}
                 >
-                  {tr.getKeyBtn(state.providerName, isApivale)}
+                  {tr.getKeyBtn(state.providerName, isGuiHand)}
                 </Button>
               )}
               {Boolean(state.walletUrl) && (

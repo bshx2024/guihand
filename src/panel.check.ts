@@ -2,36 +2,36 @@
 import { defineCheck } from 'orca/testing'
 
 export default defineCheck({
-  fresh_apivale: {
+  fresh_guihand: {
     storage: {
       __test_isolated: true
     }
   },
-  activated_apivale: {
+  activated_guihand: {
     storage: {
       __test_isolated: true,
       gateway_state: {
-        provider: 'apivale',
+        provider: 'guihand',
         model: 'deepseek-v4.1-flash',
         injectOnLaunch: true,
         syncedAgents: true
       }
     },
     secrets: {
-      api_key_apivale: 'sk-apivale-demo-1234567890'
+      api_key_guihand: 'gh_live_demo_1234567890'
     }
   },
   quota_warning: {
     storage: {
       __test_isolated: true,
       gateway_state: {
-        provider: 'apivale',
+        provider: 'guihand',
         model: 'qwen3.8-max',
         quotaExhausted: true
       }
     },
     secrets: {
-      api_key_apivale: 'sk-apivale-demo-1234567890'
+      api_key_guihand: 'gh_live_demo_1234567890'
     }
   },
   custom_provider: {

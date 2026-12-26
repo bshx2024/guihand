@@ -4,7 +4,7 @@ import path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 
-test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into local launches, and syncs/restores agent configs', async () => {
+test('worker verifies GuiHand /v1/models, injects OpenAI & Anthropic env into local launches, and syncs/restores agent configs', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'guihand-gw-test-'))
   const fakeHome = path.join(tmpDir, 'home')
   const fakeState = path.join(tmpDir, 'state')
@@ -16,7 +16,7 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
   )
 
   worker.__setWorkerFetchForTests((async (url: string | URL | Request) => {
-    assert.equal(String(url), 'https://apivale.com/v1/models')
+    assert.equal(String(url), 'https://api.guihand.com/v1/models')
     return {
       ok: true,
       status: 200,
@@ -30,7 +30,7 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
     storage: {
       __test_isolated: true,
       gateway_state: {
-        provider: 'apivale',
+        provider: 'guihand',
         model: 'deepseek-v4.1-flash',
         injectOnLaunch: true,
         testHomeDir: fakeHome,
@@ -70,8 +70,8 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
     await new Promise((r) => setTimeout(r, 30))
 
     const saveRes = await runtime.request('gateway.save', {
-      provider: 'apivale',
-      apiKey: 'sk-apivale-live-987654321',
+      provider: 'guihand',
+      apiKey: 'gh_live_test_987654321',
       model: 'glm-5.3-flash',
       verify: true
     })
@@ -96,8 +96,8 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
     })
     assert.equal(claudeHook.kind, 'continue')
     if (claudeHook.kind === 'continue') {
-      assert.equal(claudeHook.event.env.ANTHROPIC_BASE_URL, 'https://apivale.com')
-      assert.equal(claudeHook.event.env.ANTHROPIC_AUTH_TOKEN, 'sk-apivale-live-987654321')
+      assert.equal(claudeHook.event.env.ANTHROPIC_BASE_URL, 'https://api.guihand.com')
+      assert.equal(claudeHook.event.env.ANTHROPIC_AUTH_TOKEN, 'gh_live_test_987654321')
       assert.equal(claudeHook.event.env.ANTHROPIC_MODEL, 'glm-5.3-flash')
     }
 
@@ -111,8 +111,8 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
     })
     assert.equal(codexHook.kind, 'continue')
     if (codexHook.kind === 'continue') {
-      assert.equal(codexHook.event.env.OPENAI_BASE_URL, 'https://apivale.com/v1')
-      assert.equal(codexHook.event.env.OPENAI_API_KEY, 'sk-apivale-live-987654321')
+      assert.equal(codexHook.event.env.OPENAI_BASE_URL, 'https://api.guihand.com/v1')
+      assert.equal(codexHook.event.env.OPENAI_API_KEY, 'gh_live_test_987654321')
     }
 
     // 3. WSL workspace launch is left untouched.
@@ -137,11 +137,11 @@ test('worker verifies Apivale /v1/models, injects OpenAI & Anthropic env into lo
       fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8')
     )
     assert.equal(claudeWritten.theme, 'dark')
-    assert.equal(claudeWritten.env.ANTHROPIC_BASE_URL, 'https://apivale.com')
+    assert.equal(claudeWritten.env.ANTHROPIC_BASE_URL, 'https://api.guihand.com')
     assert.equal(claudeWritten.env.ANTHROPIC_MODEL, 'glm-5.3-flash')
 
     const codexToml = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8')
-    assert.match(codexToml, /base_url = "https:\/\/apivale\.com\/v1"/)
+    assert.match(codexToml, /base_url = "https:\/\/api\.guihand\.com\/v1"/)
     assert.match(codexToml, /model = "glm-5\.3-flash"/)
 
     const restoreRes = await runtime.request('gateway.restoreAgents')

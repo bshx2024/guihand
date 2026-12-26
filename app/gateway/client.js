@@ -2,8 +2,8 @@
 const crypto = require("node:crypto");
 const { version: packageVersion } = require("../../package.json");
 const {
-  APIVALE_KEYS_URL,
-  APIVALE_WALLET_URL,
+  GUIHAND_KEYS_URL,
+  GUIHAND_WALLET_URL,
 } = require("./config");
 
 const DEFAULT_LLM_TIMEOUT_MS = 60_000;
@@ -39,10 +39,10 @@ function buildAuthHeaders(config, requestId = createRequestId()) {
 function classifyGatewayFailure(config, status, rawMessage = "", code = "", requestId = "") {
   const msg = String(rawMessage || "").trim();
   const lower = `${msg} ${code}`.toLowerCase();
-  const isApivale = config.provider === "apivale";
+  const isGuiHand = config.provider === "guihand";
   const isFree = config.provider === "guihand-free";
-  const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
-  const walletUrl = config.walletUrl || APIVALE_WALLET_URL;
+  const keysUrl = config.keysUrl || GUIHAND_KEYS_URL;
+  const walletUrl = config.walletUrl || GUIHAND_WALLET_URL;
   const trace = requestId ? ` [req=${requestId}]` : "";
 
   if (isFree && lower.includes("ad_lease_required")) {
@@ -71,9 +71,9 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
     /insufficient_quota|quota|balance|credit|余额|额度不足|欠费/.test(lower);
 
   if (isQuota) {
-    const friendly = isApivale
+    const friendly = isGuiHand
       ? `Insufficient GuiHand credit balance. Top up at ${walletUrl} to resume immediately.${trace}`
-      : `Insufficient balance for ${config.providerName}${walletUrl ? ` (top up: ${walletUrl})` : ""}, or switch to GuiHand Gateway (${APIVALE_WALLET_URL}).${trace}`;
+      : `Insufficient balance for ${config.providerName}${walletUrl ? ` (top up: ${walletUrl})` : ""}, or switch to GuiHand Gateway (${GUIHAND_WALLET_URL}).${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status || 402,
       quotaExhausted: true,
@@ -83,9 +83,9 @@ function classifyGatewayFailure(config, status, rawMessage = "", code = "", requ
   }
 
   if (status === 401 || status === 403) {
-    const friendly = isApivale
+    const friendly = isGuiHand
       ? `Invalid or inactive GuiHand API key. Update it in AI Model Gateway or create a key at ${keysUrl}.${trace}`
-      : `Invalid or unauthorized API key for ${config.providerName} (HTTP ${status}). Check your key or switch to GuiHand Gateway (${APIVALE_KEYS_URL}).${trace}`;
+      : `Invalid or unauthorized API key for ${config.providerName} (HTTP ${status}). Check your key or switch to GuiHand Gateway (${GUIHAND_KEYS_URL}).${trace}`;
     return Object.assign(Error(friendly), {
       statusCode: status,
       authFailed: true,
@@ -112,9 +112,9 @@ async function fetchGatewayModels(
     throw Error("Please configure a valid OpenAI-compatible Base URL first.");
   }
   if (config.requiresKey && !config.apiKey) {
-    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    const keysUrl = config.keysUrl || GUIHAND_KEYS_URL;
     throw Error(
-      config.provider === "apivale"
+      config.provider === "guihand"
         ? `Please enter your GuiHand API key first (${keysUrl}).`
         : "Please enter an API key for the selected provider first.",
     );
@@ -195,7 +195,7 @@ async function runGatewayChat(
     throw Error("No valid model gateway Base URL configured. Set it up in AI Model Gateway.");
   }
   if (config.requiresKey && !config.apiKey) {
-    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    const keysUrl = config.keysUrl || GUIHAND_KEYS_URL;
     throw Error(
       `${config.providerName} API key is not configured. Open AI Model Gateway in the sidebar to add your key (${keysUrl}).`,
     );
@@ -325,7 +325,7 @@ function validateGatewayReady(config, modelOverride) {
     throw Error("No valid model gateway Base URL configured. Set it up in AI Model Gateway.");
   }
   if (config.requiresKey && !config.apiKey) {
-    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    const keysUrl = config.keysUrl || GUIHAND_KEYS_URL;
     throw Error(
       `${config.providerName} API key is not configured. Open AI Model Gateway in the sidebar to add your key (${keysUrl}).`,
     );
@@ -557,7 +557,7 @@ async function transcribeGatewayAudio(
     throw Error("No valid model gateway Base URL configured.");
   }
   if (config.requiresKey && !config.apiKey) {
-    const keysUrl = config.keysUrl || APIVALE_KEYS_URL;
+    const keysUrl = config.keysUrl || GUIHAND_KEYS_URL;
     throw Error(
       `${config.providerName} API key is not configured (${keysUrl}).`,
     );
@@ -636,7 +636,7 @@ async function transcribeGatewayAudio(
       /audio|transcription|whisper|not supported|unknown endpoint/i.test(msg)
     ) {
       const altHint =
-        config.provider === "apivale"
+        config.provider === "guihand"
           ? "Falling back to browser speech recognition or text input."
           : "Falling back to browser speech recognition or text input (or switch to a Whisper-enabled gateway).";
       throw Object.assign(

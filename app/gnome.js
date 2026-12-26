@@ -66,9 +66,9 @@ class Portal {
     // must not start sharing again.
     this.allowed = false;
     // Replaced by the app so a later launch can skip the GNOME dialog.
-    this.token = { load: () => null, save: () => {} };
-    // Called if sharing ends without Opensky asking for it.
-    this.ended = () => {};
+    this.token = { load: () => null, save: () => { } };
+    // Called if sharing ends without GuiHand asking for it.
+    this.ended = () => { };
   }
   open() {
     this.allowed = true;
@@ -131,7 +131,7 @@ class Portal {
     child.stderr.on("data", (text) => {
       problem = (problem + text).slice(-2000);
     });
-    child.stdin.on("error", () => {});
+    child.stdin.on("error", () => { });
     child.on("error", () =>
       ended("Install python3 to control GNOME on Wayland."),
     );
@@ -146,7 +146,7 @@ class Portal {
       // Frames are several megabytes. Join them once, when they are complete.
       chunks.push(chunk);
       size += chunk.length;
-      for (;;) {
+      for (; ;) {
         if (header) {
           if (size < header.bytes) return;
           data = Buffer.concat(chunks);
@@ -207,7 +207,7 @@ class Portal {
     this.bounds = monitor;
     this.rest();
   }
-  // Stop sharing when Opensky has nothing to do. A voice session that is still
+  // Stop sharing when GuiHand has nothing to do. A voice session that is still
   // listening can resume with its next request.
   rest() {
     clearTimeout(this.timer);
@@ -264,7 +264,7 @@ function gnome(options) {
   return {
     gnome: true,
     portal,
-    // Updated by cursor(), which Opensky reads right before this.
+    // Updated by cursor(), which GuiHand reads right before this.
     typing: () => portal.touched,
     open: () => portal.open(),
     ready: () => Boolean(portal.bounds),

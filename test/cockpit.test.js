@@ -138,9 +138,9 @@ test("streamGatewayChat streams lines incrementally and stops reader early on st
   ]);
 
   const cfg = {
-    provider: "apivale",
-    providerName: "Apivale",
-    openaiBaseUrl: "https://apivale.com/v1",
+    provider: "guihand",
+    providerName: "GuiHand",
+    openaiBaseUrl: "https://api.guihand.com/v1",
     requiresKey: true,
     apiKey: "sk-test-1234567890",
     model: "deepseek-v4.1-flash",
@@ -164,9 +164,9 @@ test("streamGatewayChat streams lines incrementally and stops reader early on st
 
 test("transcribeGatewayAudio posts multipart audio and flags unsupportedStt on 404/501", async () => {
   const cfg = {
-    provider: "apivale",
-    providerName: "Apivale",
-    openaiBaseUrl: "https://apivale.com/v1",
+    provider: "guihand",
+    providerName: "GuiHand",
+    openaiBaseUrl: "https://api.guihand.com/v1",
     requiresKey: true,
     apiKey: "sk-test-1234567890",
   };
@@ -187,7 +187,7 @@ test("transcribeGatewayAudio posts multipart audio and flags unsupportedStt on 4
       };
     },
   });
-  assert.equal(capturedUrl, "https://apivale.com/v1/audio/transcriptions");
+  assert.equal(capturedUrl, "https://api.guihand.com/v1/audio/transcriptions");
   assert.equal(capturedAuth, "Bearer sk-test-1234567890");
   assert.equal(ok.text, "打开记事本");
 
@@ -288,8 +288,8 @@ test("cockpit server enforces loopback, single-use ticket, HttpOnly cookie, Orig
     desktopOverlay: createDesktopOverlay({ enabled: false }),
     browserBridge: null,
     getGatewayConfig: () => ({
-      provider: "apivale",
-      providerName: "Apivale",
+      provider: "guihand",
+      providerName: "GuiHand",
       model: "deepseek-v4.1-flash",
       isConfigured: true,
       hasApiKey: true,
@@ -403,8 +403,8 @@ test("cockpit server enforces loopback, single-use ticket, HttpOnly cookie, Orig
       desktopOverlay: createDesktopOverlay({ enabled: false }),
       browserBridge: null,
       getGatewayConfig: () => ({
-        provider: "apivale",
-        providerName: "Apivale",
+        provider: "guihand",
+        providerName: "GuiHand",
         model: "deepseek-v4.1-flash",
         isConfigured: true,
         hasApiKey: true,
@@ -614,7 +614,7 @@ test("orchestrator anchors state boundaries (anti-blind-snipe), highlights deskt
     browserBridge,
     aimLeadMs: 0,
     delay: async () => {},
-    getGatewayConfig: () => ({ provider: "apivale", isConfigured: true }),
+    getGatewayConfig: () => ({ provider: "guihand", isConfigured: true }),
     onEvent: (ev) => events.push(ev),
     streamChat: async (_cfg, { messages, onLine, signal }) => {
       llmCall++;
@@ -747,13 +747,13 @@ test("orchestrator anchors state boundaries (anti-blind-snipe), highlights deskt
 
 test("M2 full-duplex Realtime session relays PCM audio, executes MCP tools with aim overlay & elicitation, and cancels on barge-in", async () => {
   const oaEp = buildRealtimeEndpoint(
-    { openaiBaseUrl: "https://apivale.com/v1", apiKey: "sk-rt-123" },
+    { openaiBaseUrl: "https://api.guihand.com/v1", apiKey: "sk-rt-123" },
     { model: "gpt-4o-realtime-preview" },
   );
   assert.equal(oaEp.protocol, "openai-realtime");
   assert.equal(
     oaEp.url,
-    "wss://apivale.com/v1/realtime?model=gpt-4o-realtime-preview",
+    "wss://api.guihand.com/v1/realtime?model=gpt-4o-realtime-preview",
   );
   assert.equal(oaEp.headers.Authorization, "Bearer sk-rt-123");
 
@@ -861,9 +861,9 @@ test("M2 full-duplex Realtime session relays PCM audio, executes MCP tools with 
       close: () => {},
     },
     getGatewayConfig: () => ({
-      provider: "apivale",
-      providerName: "Apivale",
-      openaiBaseUrl: "https://apivale.com/v1",
+      provider: "guihand",
+      providerName: "GuiHand",
+      openaiBaseUrl: "https://api.guihand.com/v1",
       requiresKey: true,
       apiKey: "sk-rt-123",
     }),
@@ -1055,8 +1055,8 @@ test("QR generator and LAN mobile voice remote enforce private IP, 90s single-us
     desktopOverlay: createDesktopOverlay({ enabled: false }),
     browserBridge: null,
     getGatewayConfig: () => ({
-      provider: "apivale",
-      providerName: "Apivale",
+      provider: "guihand",
+      providerName: "GuiHand",
       model: "deepseek-v4.1-flash",
       isConfigured: true,
       hasApiKey: true,
@@ -1843,9 +1843,9 @@ test("M2 Realtime delivers masked screenshots with keep=2 eviction, deduplicates
   const rt = createRealtimeSession({
     mcpServer: mcp,
     getGatewayConfig: () => ({
-      provider: "apivale",
-      providerName: "Apivale",
-      openaiBaseUrl: "https://apivale.com/v1",
+      provider: "guihand",
+      providerName: "GuiHand",
+      openaiBaseUrl: "https://api.guihand.com/v1",
       requiresKey: true,
       apiKey: "sk-rt-test",
     }),
@@ -2157,8 +2157,8 @@ test("cockpit server serves same-origin /audio-worklet.js and /vad.js only when 
     desktopOverlay: createDesktopOverlay({ enabled: false }),
     browserBridge: null,
     getGatewayConfig: () => ({
-      provider: "apivale",
-      providerName: "Apivale",
+      provider: "guihand",
+      providerName: "GuiHand",
       model: "deepseek-v4.1-flash",
       isConfigured: true,
     }),
@@ -2866,14 +2866,14 @@ test("security audit: isActive contract, fail-closed masking/readText, stale mas
     SystemRoot: "C:\\Windows",
     PATH: "C:\\Windows\\System32",
     OPENAI_API_KEY: "sk-secret",
-    APIVALE_API_KEY: "sk-apivale",
+    GUIHAND_API_KEY: "gh_live_secret",
     HF_TOKEN: "hf_secret",
     GUIHAND_LOCAL_WHISPER_MODEL: "small",
   });
   assert.equal(envOut.SystemRoot, "C:\\Windows");
   assert.equal(envOut.GUIHAND_LOCAL_WHISPER_MODEL, "small");
   assert.equal(envOut.OPENAI_API_KEY, undefined);
-  assert.equal(envOut.APIVALE_API_KEY, undefined);
+  assert.equal(envOut.GUIHAND_API_KEY, undefined);
   assert.equal(envOut.HF_TOKEN, undefined);
 
   // 6. realtime URL rejects client customUrl & non-TLS remote hosts; wraps untrusted tool output

@@ -4,12 +4,12 @@ import type { GatewayViewState } from './protocol.ts'
 
 function sampleState(overrides: Partial<GatewayViewState> = {}): GatewayViewState {
   return {
-    provider: 'apivale',
+    provider: 'guihand',
     providerName: 'GuiHand',
     providerLabel: '⭐ GuiHand Gateway (Recommended)',
     providers: [
       {
-        id: 'apivale',
+        id: 'guihand',
         name: 'GuiHand',
         label: '⭐ GuiHand Gateway (Recommended)',
         requiresKey: true,
@@ -86,7 +86,7 @@ test('panel defaults to GuiHand, opens API keys and billing links, and activates
     await view.settled()
   }
 
-  // Base URL input is hidden when Apivale preset is selected.
+  // Base URL input is hidden when GuiHand preset is selected.
   assert.equal(view.find({ label: 'OpenAI-compatible Base URL' }), null)
 
   await view.press({ type: 'Button', text: /Get GuiHand Key/ })

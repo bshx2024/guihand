@@ -197,12 +197,12 @@ test("plaintext apiKey in gateway.json is migrated into the secret store and scr
   const stateDir = tempDir("guihand-gw-");
   fs.writeFileSync(
     path.join(stateDir, "gateway.json"),
-    JSON.stringify({ provider: "apivale", model: "m1", apiKey: "sk-test-plaintext-123456" }),
+    JSON.stringify({ provider: "guihand", model: "m1", apiKey: "sk-test-plaintext-123456" }),
   );
   const store = memoryStore();
   const loaded = loadStoredGatewayState({ stateDir, secretStore: store });
   assert.equal(loaded.apiKey, "sk-test-plaintext-123456");
-  assert.equal(store.get("api_key_apivale"), "sk-test-plaintext-123456");
+  assert.equal(store.get("api_key_guihand"), "sk-test-plaintext-123456");
   const onDisk = fs.readFileSync(path.join(stateDir, "gateway.json"), "utf8");
   assert.ok(!onDisk.includes("sk-test-plaintext"), "key must not remain on disk");
   assert.equal(JSON.parse(onDisk).keyBackend, "memory-test");
@@ -211,7 +211,7 @@ test("plaintext apiKey in gateway.json is migrated into the secret store and scr
   assert.equal(saved.apiKey, "sk-new-987654321");
   assert.ok(!fs.readFileSync(path.join(stateDir, "gateway.json"), "utf8").includes("sk-new"));
   saveStoredGatewayState({ apiKey: "" }, { stateDir, secretStore: store });
-  assert.equal(store.get("api_key_apivale"), null);
+  assert.equal(store.get("api_key_guihand"), null);
   fs.rmSync(stateDir, { recursive: true, force: true });
 });
 

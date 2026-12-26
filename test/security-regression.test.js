@@ -198,7 +198,7 @@ test("P1-1, P1-4, P1-5, P1-6: policy exact allowApps, dangerous apps, SSRF URL b
   assert.equal(isAllowedGatewayBaseUrl("https://user:pass@api.example.com/v1"), false);
   assert.equal(isAllowedGatewayBaseUrl("https://169.254.169.254/latest/meta-data"), false);
   assert.equal(isAllowedGatewayBaseUrl("https://api.example.com/v1?x=1"), false);
-  assert.equal(isAllowedGatewayBaseUrl("https://apivale.com/v1"), true);
+  assert.equal(isAllowedGatewayBaseUrl("https://api.guihand.com/v1"), true);
 
   const runner = createRunner({
     platform: "darwin",

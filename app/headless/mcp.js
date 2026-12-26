@@ -33,7 +33,7 @@ const {
   createBrowserBridge,
 } = require("./browser");
 const {
-  APIVALE_PINNED_MODELS,
+  GUIHAND_PINNED_MODELS,
   defaultStateDir,
   loadGatewayConfig,
   saveStoredGatewayState,
@@ -579,7 +579,7 @@ function toolDefinitions({
       name: "llm_status",
       description:
         "Inspect configured AI model gateway (default: GuiHand https://api.guihand.com/v1; pinned: " +
-        APIVALE_PINNED_MODELS.join(", ") +
+        GUIHAND_PINNED_MODELS.join(", ") +
         "), key status, and models.",
       inputSchema: {
         type: "object",
@@ -763,7 +763,7 @@ function toolDefinitions({
         name: "llm_chat",
         description:
           "Call configured AI gateway (default: GuiHand https://api.guihand.com/v1; models: " +
-          APIVALE_PINNED_MODELS.join(", ") +
+          GUIHAND_PINNED_MODELS.join(", ") +
           ") with optional live desktop screenshot.",
         inputSchema: {
           type: "object",

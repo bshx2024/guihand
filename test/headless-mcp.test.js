@@ -456,10 +456,26 @@ test("desktop_click_control verifies non-button targets right before pointer cli
 
 test("desktop_status and desktop_screenshot return normalized geometry and stripped base64", async () => {
   const desk = fakeDesktop();
+  const fakeWindows = {
+    list: async () => ({
+      windows: [
+        {
+          id: "1001",
+          hwnd: "1001",
+          title: "Untitled - Notepad",
+          process: "notepad.exe",
+          bounds: { x: 0, y: 0, width: 1200, height: 800 },
+          isActive: true,
+          isMinimized: false,
+        },
+      ],
+    }),
+  };
   const server = createMcpServer({
     driver: desk.driver,
     screen: desk.screen,
     access: desk.access,
+    windowsManager: fakeWindows,
     platform: "win32",
     delay: async () => {},
   });
@@ -501,10 +517,26 @@ test("desktop_status and desktop_screenshot return normalized geometry and strip
 
 test("desktop_act executes Windows click, type, press and optional post-action controls or screenshot", async () => {
   const desk = fakeDesktop();
+  const fakeWindows = {
+    list: async () => ({
+      windows: [
+        {
+          id: "1001",
+          hwnd: "1001",
+          title: "Untitled - Notepad",
+          process: "notepad.exe",
+          bounds: { x: 0, y: 0, width: 1200, height: 800 },
+          isActive: true,
+          isMinimized: false,
+        },
+      ],
+    }),
+  };
   const server = createMcpServer({
     driver: desk.driver,
     screen: desk.screen,
     access: desk.access,
+    windowsManager: fakeWindows,
     platform: "win32",
     delay: async () => {},
   });
@@ -1130,11 +1162,11 @@ test("bridge rejects web origins, DNS rebinding, missing tokens, and unauthentic
 
 test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and Anthropic /v1 stripping", async () => {
   // Accidental trailing /v1 on Anthropic base URL must be stripped to prevent /v1/v1/messages 404.
-  assert.equal(normalizeAnthropicBaseUrl("https://apivale.com/v1/"), "https://apivale.com");
+  assert.equal(normalizeAnthropicBaseUrl("https://api.guihand.com/v1/"), "https://api.guihand.com");
 
   const cfg = resolveGatewayConfig({
-    provider: "apivale",
-    apiKey: "sk-apivale-secret-9999",
+    provider: "guihand",
+    apiKey: "gh_live_secret_9999",
   });
   assert.equal(cfg.openaiBaseUrl, "https://api.guihand.com/v1");
   assert.equal(cfg.anthropicBaseUrl, "https://api.guihand.com");
@@ -1193,10 +1225,10 @@ test("llm_status, llm_chat (with desktop crop vision & 402 wallet prompt), and A
     params: { name: "llm_status", arguments: {} },
   });
   const statusPayload = JSON.parse(statusRes.result.content[0].text);
-  assert.equal(statusPayload.provider, "apivale");
+  assert.equal(statusPayload.provider, "guihand");
   assert.equal(statusPayload.defaultModel, "deepseek-v4.1-flash");
-  assert.equal(statusPayload.maskedApiKey, "sk-ap***9999");
-  assert.ok(!JSON.stringify(statusPayload).includes("sk-apivale-secret-9999"));
+  assert.equal(statusPayload.maskedApiKey, "gh_li***9999");
+  assert.ok(!JSON.stringify(statusPayload).includes("gh_live_secret_9999"));
 
   const chatRes = await server.handleMessage({
     jsonrpc: "2.0",
